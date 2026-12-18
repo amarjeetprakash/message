@@ -337,7 +337,7 @@ def get_ad_confirm_keyboard(small_caps: bool, replace: bool) -> InlineKeyboardMa
             InlineKeyboardButton(rp_label, callback_data="ad_opt:rp"),
         ],
         [
-            InlineKeyboardButton("✅ Save to Saved Messages", callback_data="ad_confirm_save"),
+            InlineKeyboardButton("✅ Save Ad", callback_data="ad_confirm_save"),
         ],
         [
             InlineKeyboardButton("✏️ Edit Text", callback_data="ad_add_init"),
@@ -587,7 +587,7 @@ def get_help_keyboard(active_tab: str = "start") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [
             InlineKeyboardButton(f"{'• ' if active_tab == 'start' else ''}Quick Start", callback_data="help:start"),
-            InlineKeyboardButton(f"{'• ' if active_tab == 'cmds' else ''}Commands", callback_data="help:cmds"),
+            InlineKeyboardButton(f"{'• ' if active_tab == 'cmds' else ''}Menu Guide", callback_data="help:cmds"),
             InlineKeyboardButton(f"{'• ' if active_tab == 'safety' else ''}Safety", callback_data="help:safety"),
         ],
         [

@@ -21,22 +21,17 @@ from main_bot.utils.ui import safe_answer, render_screen
 def _build_help_text(tab: str) -> str:
     if tab == "cmds":
         return (
-            "⌨️ *Help — Commands Reference*\n"
+            "🗂 *Help — Menu Guide*\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "*Everything works via buttons!* Optional shortcuts:\n\n"
-            "*Bot Commands:*\n"
-            "• `/start` — Home control panel\n"
-            "• `/dashboard` — Live overview\n"
-            "• `/redeem <code>` — Redeem promo code\n"
-            "• `/help` — This help menu\n\n"
-            "*Saved Messages Shortcuts:*\n"
-            "• `.addgroup <url>` / `.rmgroup <id>` / `.groups`\n"
-            "• `.import <urls>` / `.export` / `.folders` / `.addfolder`\n"
-            "• `.pause` / `.resume` / `.clean` / `.rmpaused` / `.clear`\n"
-            "• `.setads` / `.show` / `.remove <id>` / `.clearads`\n"
-            "• `.interval <min>` / `.gap` / `.shuffle` / `.copymode`\n"
-            "• `.sendmode <seq|cycle|rot|rand|smart>`\n"
-            "• `.responder <msg>` / `.status` / `.stats` / `.logs`"
+            "Everything is managed directly with buttons:\n\n"
+            "• *Dashboard* — Live status, quick pause/resume, account switch\n"
+            "• *Accounts* — Connect, restart, update photo, disconnect\n"
+            "• *Groups* — Browse, search, add, import, folders, clean, export\n"
+            "• *Ads* — Text/media ads, drafts, sync, remove, clear\n"
+            "• *Settings* — Interval, delays, shuffle, copy, send mode, responder\n"
+            "• *Activity* — Analytics (1d/7d/30d), event logs, failed logs, health\n"
+            "• *Plan* — Subscription status, upgrades, promo codes, history\n\n"
+            "_No typing or Saved Messages commands required._"
         )
     if tab == "safety":
         return (

@@ -373,5 +373,8 @@ async def _execute_single_action(client, user_id: int, phone: str, action: dict,
 
 
 def _strip_md_noise(text: str) -> str:
-    """Clean double asterisks so action results display cleanly inside Telegram Markdown."""
-    return re.sub(r"\*\*(.+?)\*\*", r"\1", text).strip()
+    """Clean markdown noise and legacy dot-command hints from worker output."""
+    cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    cleaned = re.sub(r"Type `?\.[a-z]+`?[^\n]*", "Use the corresponding menu button to continue.", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"Use `?\.[a-z]+`?[^\n]*", "Use the corresponding menu button to continue.", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
