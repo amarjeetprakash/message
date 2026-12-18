@@ -24,7 +24,6 @@ from core.logger import setup_service_logging
 from core.database import init_database
 from models.session import get_all_connected_sessions, mark_session_disabled
 from shared.utils import get_telegram_client_kwargs
-from worker.commands import process_command
 from config import OWNER_ID
 
 logger = logging.getLogger(__name__)
@@ -158,9 +157,8 @@ class CommandListenerService:
                 await mark_session_disabled(user_id, phone, "listener_auth_failed")
                 return
 
-            self._register_handlers(client, user_id)
             self.clients[(user_id, phone)] = client
-            logger.info(f"🎧 Started listening for commands on {phone}")
+            logger.info(f"🎧 Action bridge ready on {phone} (dot commands removed)")
 
         except Exception as e:
             logger.error(f"Failed to start listener for {phone}: {e}")
@@ -168,41 +166,8 @@ class CommandListenerService:
                 await client.disconnect()
 
     def _register_handlers(self, client: TelegramClient, user_id: int):
-        """Register event handlers scoped safely (outgoing dot commands restricted to Saved Messages)."""
-        
-        @client.on(events.NewMessage(outgoing=True))
-        async def outgoing_handler(event):
-            try:
-                if not event.message or not event.message.text:
-                    return
-                # Security: only execute outgoing dot commands in Saved Messages (self chat)
-                if not event.is_private or event.chat_id != user_id:
-                    return
-                text = event.message.text.strip()
-                if text.startswith("."):
-                    logger.info(f"Command detected: {text.split()[0]}")
-                    await process_command(client, user_id, event.message)
-            except Exception as e:
-                logger.error(f"Outgoing command error: {e}")
-
-        @client.on(events.NewMessage(incoming=True))
-        async def incoming_handler(event):
-            try:
-                if not event.message or not event.message.text:
-                    return
-                text = event.message.text.strip()
-                sender_id = event.sender_id
-                
-                # 1. Private DM commands from user or owner (targets this account ID)
-                if text.startswith(".") and event.is_private and (sender_id == user_id or sender_id == OWNER_ID):
-                    logger.info(f"Private command detected from {sender_id}: {text.split()[0]}")
-                    await process_command(client, user_id, event.message)
-                # 2. Shared Group/Channel commands from owner (broadcasts to all account IDs in the group)
-                elif text.startswith(".") and (event.is_group or event.is_channel) and sender_id == OWNER_ID:
-                    logger.info(f"Group broadcast command detected from Owner: {text.split()[0]}")
-                    await process_command(client, user_id, event.message)
-            except Exception as e:
-                logger.error(f"Incoming command error: {e}")
+        """Dot commands have been fully removed; actions run via Main Bot buttons (bot_actions)."""
+        return
 
     async def _stop_client(self, key: tuple):
         """Stop listening on a specific account."""

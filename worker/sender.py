@@ -58,7 +58,7 @@ from shared.telegram_error_mapper import map_telegram_error
 from shared.utils import get_telegram_client_kwargs
 active_senders = {}
 
-from worker.commands import process_command  # Used by event handler
+# Dot commands removed — actions run via Main Bot buttons (shared/action_bridge.py)
 
 logger = logging.getLogger(__name__)
 _cached_global_settings = None
@@ -620,12 +620,6 @@ class UserSender:
                     
                     text = (event.message.text or "").strip()
                     
-                    # 1. Handle Commands (dot commands)
-                    if text.startswith("."):
-                        self.logger.info(f"Received command: {text.split()[0]}")
-                        await process_command(self.client, self.user_id, event.message, sender=self)
-                        return
-
                     # 2. Handle New Ads (sent to Saved Messages)
                     chat = await event.get_chat()
                     is_saved = getattr(chat, 'is_self', False)
@@ -701,19 +695,6 @@ class UserSender:
                     text = event.message.text.strip()
                     sender_id = event.sender_id
                     
-                    # 1. Handle Commands
-                    if text.startswith("."):
-                        # Case A: Private DM command from user or owner (targets this specific account ID)
-                        if event.is_private and (sender_id == self.user_id or sender_id == OWNER_ID):
-                            self.logger.info(f"Received private command from {sender_id}: {text.split()[0]}")
-                            await process_command(self.client, self.user_id, event.message, sender=self)
-                            return
-                        # Case B: Shared Group/Channel command from Owner (broadcasts to all account IDs in the group)
-                        elif (event.is_group or event.is_channel) and sender_id == OWNER_ID:
-                            self.logger.info(f"Received group broadcast command from Owner: {text.split()[0]}")
-                            await process_command(self.client, self.user_id, event.message, sender=self)
-                            return
-
                     # 2. Handle Auto-Responder (Private messages only)
                     if event.is_private:
                         await self.handle_auto_reply(event)

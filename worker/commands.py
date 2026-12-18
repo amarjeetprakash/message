@@ -36,9 +36,13 @@ logger = logging.getLogger(__name__)
 
 async def process_command(client: TelegramClient, user_id: int, message, sender=None) -> bool:
     """
-    Process a dot command from user's Saved Messages.
-    Returns True if the message was a command and was processed.
+    Dot commands have been fully removed — all operations are now button-driven
+    via Main Bot and shared/action_bridge.py. Always returns False.
     """
+    return False
+
+
+async def _legacy_process_command_disabled(client: TelegramClient, user_id: int, message, sender=None) -> bool:
     if not message.text:
         return False
     

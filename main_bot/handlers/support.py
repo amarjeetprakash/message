@@ -62,8 +62,8 @@ _ONBOARD_STEPS = {
 _FAQ_TEXT = (
     "❓ *Frequently Asked Questions*\n"
     "━━━━━━━━━━━━━━━━━━\n"
-    "*Q: Do I need to type dot commands?*\n"
-    "No—every user-facing feature works through buttons in Main Bot.\n\n"
+    "*Q: Are dot commands still used?*\n"
+    "No—dot commands have been completely removed. All features are controlled via buttons in Main Bot.\n\n"
     "*Q: Can I manage multiple accounts?*\n"
     "Yes. Use the *Active Account Switcher* at the top of Dashboard, Groups, Ads, and Activity.\n\n"
     "*Q: Why is a group marked failing?*\n"
