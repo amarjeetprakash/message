@@ -21,7 +21,7 @@ from shared.bot_init import setup_logging, create_base_application, run_bot_grac
 from shared.decorators import require_premium
 
 # Import handlers
-from login_bot.handlers.start import start_handler
+from login_bot.handlers.start import start_handler, check_channel_join_callback
 from login_bot.handlers.phone import (
     add_account_callback,
     receive_phone_number,
@@ -74,6 +74,7 @@ def create_application() -> Application:
     # ============== Callback Query Handlers ==============
     # Protected functional callbacks
     patterns = [
+        ("^check_channel_join$", check_channel_join_callback),
         ("^add_account$", add_account_callback),
         ("^edit_phone$", edit_phone_callback),
         ("^cancel$", cancel_callback), # Cancel should be allowed
@@ -81,8 +82,11 @@ def create_application() -> Application:
         ("^resend_otp$", resend_otp_callback),
         ("^otp:", otp_keypad_callback),
         ("^manage_accounts$", manage_accounts_callback),
+        ("^manage_acc_i:", manage_acc_details_callback),
         ("^manage_acc:", manage_acc_details_callback),
+        ("^disc_acc_i:", disconnect_acc_callback),
         ("^disconnect_acc:", disconnect_acc_callback),
+        ("^conf_disc_i:", confirm_disconnect_acc_callback),
         ("^confirm_disc_acc:", confirm_disconnect_acc_callback),
         ("^login_home$", login_home_callback),
     ]

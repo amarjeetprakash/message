@@ -32,17 +32,14 @@ def _safe_int(value: str, default: int = 0) -> int:
         return default
 
 # ============== Telegram API Credentials ==============
-API_ID = _safe_int(os.getenv("API_ID", "27018379"), 27018379)
-API_HASH = os.getenv("API_HASH", "2fcf836dc55474ea1d593db8bf0947ae").strip()
+API_ID = _safe_int(os.getenv("API_ID", "0"), 0)
+API_HASH = os.getenv("API_HASH", "").strip()
 
 # ============== Owner/Admin ==============
-OWNER_ID = _safe_int(os.getenv("OWNER_ID", "8395808382"))
+OWNER_ID = _safe_int(os.getenv("OWNER_ID", "0"), 0)
 
 # ============== MongoDB ==============
-MONGODB_URI = os.getenv(
-    "MONGODB_URI",
-    "mongodb+srv://Spinify:xKtH3qsMhOnTH2Pd@spinifybot.bxjgzoh.mongodb.net/spinify?retryWrites=true&w=majority&appName=SpinifyBot"
-)
+MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
 
 # ============== Validation ==============
 def validate_config():
@@ -53,9 +50,9 @@ def validate_config():
     if not LOGIN_BOT_TOKEN or "login_bot_token" in LOGIN_BOT_TOKEN.lower(): 
         missing.append("LOGIN_BOT_TOKEN")
     
-    # Check for placeholder MongoDB URI
-    if "username:password" in MONGODB_URI:
-        missing.append("MONGODB_URI (Current value looks like a placeholder)")
+    # Check for missing or placeholder MongoDB URI
+    if not MONGODB_URI or "username:password" in MONGODB_URI:
+        missing.append("MONGODB_URI")
         
     if missing:
         import sys

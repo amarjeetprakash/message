@@ -56,9 +56,8 @@ async def process_command(client: TelegramClient, user_id: int, message, sender=
     is_premium = (user_id == OWNER_ID) or (issuer_id == OWNER_ID) or await is_plan_active(user_id)
     
     premium_commands = {
-        ".interval", ".shuffle", ".copymode", ".sendmode", ".responder",
-        ".nightmode", ".stats", ".health",
-        ".check", ".rmpaused", ".addplan"
+        ".interval", ".shuffle", ".copymode", ".sendmode",
+        ".stats", ".health", ".check", ".rmpaused"
     }
     
     if cmd in premium_commands and not is_premium:
@@ -2574,9 +2573,9 @@ async def handle_remove_ad(client: TelegramClient, user_id: int, message, text: 
 
         # Trigger wake up if sender is active to update status
         if sender:
-            sender.wake_up_event.set()
-            await asyncio.sleep(0.1)
-            sender.wake_up_event.clear()
+            sender.ads_updated = True
+            if hasattr(sender, "wake_up_event"):
+                sender.wake_up_event.set()
 
     except Exception as e:
         logger.error(f"[User {user_id}] Error in handle_remove_ad: {e}")

@@ -95,8 +95,9 @@ class WorkerManager:
             except NotImplementedError:
                 pass
         
-        # Start automatic hourly checkbrand loop
+        # Start automatic hourly checkbrand loop and bot_actions bridge loop
         self._checkbrand_task = asyncio.create_task(self._periodic_checkbrand_loop())
+        self._action_bridge_task = asyncio.create_task(self._poll_bot_actions_loop())
 
         # Main loop - periodically check for new sessions
         while self.running:
@@ -119,7 +120,28 @@ class WorkerManager:
         # Stop all senders and background tasks
         if hasattr(self, "_checkbrand_task") and self._checkbrand_task and not self._checkbrand_task.done():
             self._checkbrand_task.cancel()
+        if hasattr(self, "_action_bridge_task") and self._action_bridge_task and not self._action_bridge_task.done():
+            self._action_bridge_task.cancel()
         await self.stop_all()
+
+    async def _poll_bot_actions_loop(self):
+        """Poll MongoDB bot_actions for active senders every 5 seconds without touching send loops."""
+        from shared.action_bridge import process_pending_actions_for_client
+        while self.running:
+            try:
+                for (uid, phone), sender in list(self.senders.items()):
+                    client = getattr(sender, "client", None)
+                    if client and getattr(client, "is_connected", None) and client.is_connected():
+                        await process_pending_actions_for_client(client, uid, phone, sender=sender)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Worker bot_actions poll error: {e}")
+            try:
+                await asyncio.wait_for(self._shutdown_event.wait(), timeout=2)
+                break
+            except asyncio.TimeoutError:
+                continue
 
     async def _periodic_checkbrand_loop(self):
         """Run branding enforcement for all active senders every 1 hour (3600s)."""

@@ -46,14 +46,9 @@ async def _send_or_edit(update: Update, text: str, parse_mode: str = "Markdown",
 
 
 def get_otp_display(otp: str) -> str:
-    """Generate OTP display string."""
-    display = ""
-    for i in range(5):
-        if i < len(otp):
-            display += f"{otp[i]} "
-        else:
-            display += "_ "
-    return display.strip()
+    """Generate OTP display string (supports both 5-digit and 6-digit codes)."""
+    slots = 6 if len(otp) > 5 else 5
+    return " ".join(otp[i] if i < len(otp) else "_" for i in range(slots))
 
 
 async def send_otp_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -213,19 +208,23 @@ async def otp_keypad_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     
     # Update display
     text = f"""
-🔑 *Enter OTP Code*
-
+🔑 *Step 2 of 2 — Enter OTP Code*
+━━━━━━━━━━━━━━━━━━
 📱 Phone: `{phone}`
 🔢 OTP:  `{get_otp_display(otp_buffer)}`
 
-Tap digits below or **type/paste code in chat** 👇
+Tap digits below or *type/paste code in chat* 👇
 """
     
-    await query.edit_message_text(
-        text,
-        parse_mode="Markdown",
-        reply_markup=get_otp_keypad(otp_buffer),
-    )
+    try:
+        await query.edit_message_text(
+            text,
+            parse_mode="Markdown",
+            reply_markup=get_otp_keypad(otp_buffer),
+        )
+    except Exception as e:
+        if "Message is not modified" not in str(e):
+            logger.debug(f"OTP keypad edit skipped: {e}")
 
 
 async def verify_otp(update: Update, context: ContextTypes.DEFAULT_TYPE, otp: str):

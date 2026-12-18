@@ -1015,8 +1015,8 @@ class UserSender:
                     shuffle_mode = config.get("shuffle_mode", False)
                     interval_minutes = config.get("interval_min", DEFAULT_INTERVAL_MINUTES)
                     send_mode = config.get("send_mode", "sequential")
-                    group_gap = config.get("group_gap", GROUP_GAP_SECONDS)
-                    msg_gap = config.get("message_gap", MESSAGE_GAP_SECONDS)
+                    group_gap = int(config.get("group_gap") or GROUP_GAP_SECONDS)
+                    msg_gap = int(config.get("message_gap") or MESSAGE_GAP_SECONDS)
                 
                 self.adaptive_group_gap.base_gap = group_gap
                 self.adaptive_msg_gap.base_gap = msg_gap

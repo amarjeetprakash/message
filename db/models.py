@@ -204,17 +204,23 @@ async def get_user_config(user_id: int) -> Dict[str, Any]:
 
 
 async def update_user_config(user_id: int, **kwargs) -> Dict[str, Any]:
-    """Update user config."""
+    """Update user config and invalidate Redis cache."""
     db = get_database()
-    
+
     kwargs["updated_at"] = datetime.utcnow()
-    
+
     await db.config.update_one(
         {"user_id": user_id},
         {"$set": kwargs},
         upsert=True
     )
-    
+
+    try:
+        from core.cache import invalidate_user_config_cache
+        await invalidate_user_config_cache(user_id)
+    except Exception:
+        pass
+
     return await get_user_config(user_id)
 
 
@@ -808,3 +814,103 @@ async def update_global_settings(**kwargs):
         {"$set": kwargs},
         upsert=True
     )
+
+
+async def list_redeem_codes(filter_type: str = "unused", skip: int = 0, limit: int = 8) -> tuple[int, List[Dict[str, Any]]]:
+    """List redeem codes with pagination for admin management."""
+    db = get_database()
+    query: Dict[str, Any] = {}
+    if filter_type == "unused":
+        query["used_by"] = None
+    elif filter_type == "used":
+        query["used_by"] = {"$ne": None}
+    total = await db.redeem_codes.count_documents(query)
+    cursor = db.redeem_codes.find(query).sort("created_at", -1).skip(skip).limit(limit)
+    return total, await cursor.to_list(length=limit)
+
+
+async def delete_redeem_code(code: str) -> bool:
+    """Delete an unused redeem code."""
+    db = get_database()
+    result = await db.redeem_codes.delete_one({"code": code.upper(), "used_by": None})
+    return result.deleted_count > 0
+
+
+async def query_users(filter_type: str = "all", search_query: str = "", skip: int = 0, limit: int = 8) -> tuple[int, List[Dict[str, Any]]]:
+    """Query users with optional filter/search for the admin panel."""
+    db = get_database()
+    now = datetime.utcnow()
+    pipeline: List[Dict[str, Any]] = []
+
+    if search_query:
+        s = search_query.strip().lstrip("@")
+        if s.isdigit():
+            pipeline.append({"$match": {"user_id": int(s)}})
+        else:
+            regex = {"$regex": s, "$options": "i"}
+            pipeline.append({"$match": {"$or": [
+                {"username": regex},
+                {"first_name": regex},
+                {"last_name": regex},
+            ]}})
+
+    pipeline.append({
+        "$lookup": {
+            "from": "plans",
+            "localField": "user_id",
+            "foreignField": "user_id",
+            "as": "plan_info",
+        }
+    })
+    pipeline.append({"$unwind": {"path": "$plan_info", "preserveNullAndEmptyArrays": True}})
+    pipeline.append({
+        "$lookup": {
+            "from": "sessions",
+            "let": {"uid": "$user_id"},
+            "pipeline": [
+                {"$match": {"$expr": {"$and": [{"$eq": ["$user_id", "$$uid"]}, {"$eq": ["$connected", True]}]}}},
+                {"$count": "count"},
+            ],
+            "as": "sess_stats",
+        }
+    })
+    pipeline.append({
+        "$addFields": {
+            "connected_count": {"$ifNull": [{"$arrayElemAt": ["$sess_stats.count", 0]}, 0]},
+        }
+    })
+
+    if filter_type == "connected":
+        pipeline.append({"$match": {"connected_count": {"$gt": 0}}})
+    elif filter_type == "premium":
+        pipeline.append({"$match": {"plan_info.status": "active", "plan_info.expires_at": {"$gt": now}}})
+    elif filter_type == "free":
+        pipeline.append({"$match": {"$or": [
+            {"plan_info": None},
+            {"plan_info.status": {"$ne": "active"}},
+            {"plan_info.expires_at": {"$lte": now}},
+        ]}})
+
+    count_pipeline = list(pipeline) + [{"$count": "total"}]
+    count_res = await db.users.aggregate(count_pipeline).to_list(1)
+    total = count_res[0]["total"] if count_res else 0
+
+    pipeline.extend([
+        {"$sort": {"last_active": -1, "created_at": -1}},
+        {"$skip": skip},
+        {"$limit": limit},
+    ])
+    results = await db.users.aggregate(pipeline).to_list(limit)
+    return total, results
+
+
+async def get_recent_user_failed_logs(user_id: int, limit: int = 8, skip: int = 0) -> tuple[int, List[Dict[str, Any]]]:
+    """Get paginated recent failed send attempts across all accounts for a user."""
+    db = get_database()
+    query = {
+        "user_id": user_id,
+        "status": {"$in": ["failed", "peer_flood", "flood_wait", "failing", "removed"]},
+    }
+    total = await db.send_logs.count_documents(query)
+    cursor = db.send_logs.find(query).sort("sent_at", -1).skip(skip).limit(limit)
+    return total, await cursor.to_list(length=limit)

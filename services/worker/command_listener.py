@@ -55,6 +55,9 @@ class CommandListenerService:
             except NotImplementedError:
                 pass
 
+        # Start bot-action bridge poller (executes Main Bot queued actions safely)
+        self._action_task = asyncio.create_task(self._poll_bot_actions_loop())
+
         # Main loop: periodically check for new sessions to listen to
         while self.running:
             try:
@@ -72,7 +75,27 @@ class CommandListenerService:
                 logger.error(f"Listener loop error: {e}")
                 await asyncio.sleep(10)
 
+        if hasattr(self, "_action_task") and self._action_task and not self._action_task.done():
+            self._action_task.cancel()
         await self._stop_all_clients()
+
+    async def _poll_bot_actions_loop(self):
+        """Poll MongoDB bot_actions for connected listener clients every 5 seconds."""
+        from shared.action_bridge import process_pending_actions_for_client
+        while self.running:
+            try:
+                for (uid, phone), client in list(self.clients.items()):
+                    if client and client.is_connected():
+                        await process_pending_actions_for_client(client, uid, phone, sender=None)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Listener bot_actions poll error: {e}")
+            try:
+                await asyncio.wait_for(self._shutdown_event.wait(), timeout=2)
+                break
+            except asyncio.TimeoutError:
+                continue
 
     async def _sync_clients(self):
         """Sync active DB sessions with running Telethon clients."""
@@ -141,16 +164,19 @@ class CommandListenerService:
 
         except Exception as e:
             logger.error(f"Failed to start listener for {phone}: {e}")
-            if client:
+            if client and client.is_connected():
                 await client.disconnect()
 
     def _register_handlers(self, client: TelegramClient, user_id: int):
-        """Register the exact same event handlers the old worker used."""
+        """Register event handlers scoped safely (outgoing dot commands restricted to Saved Messages)."""
         
         @client.on(events.NewMessage(outgoing=True))
         async def outgoing_handler(event):
             try:
                 if not event.message or not event.message.text:
+                    return
+                # Security: only execute outgoing dot commands in Saved Messages (self chat)
+                if not event.is_private or event.chat_id != user_id:
                     return
                 text = event.message.text.strip()
                 if text.startswith("."):

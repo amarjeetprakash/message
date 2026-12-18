@@ -85,6 +85,25 @@ async def ensure_indexes(db: AsyncIOMotorDatabase):
         # ── Worker status ───────────────────────────────────────────────
         ("worker_status", "worker_id", {"unique": True}),
         ("worker_status", "last_seen", {}),
+
+        # ── Bot Action Bridge & Saved Ads Cache ─────────────────────────
+        ("bot_actions", "action_id", {"unique": True}),
+        ("bot_actions", [("user_id", 1), ("status", 1), ("created_at", 1)], {"name": "idx_bot_actions_poll"}),
+        ("bot_actions", "created_at", {"name": "idx_bot_actions_ttl", "expireAfterSeconds": 604800}),
+        ("saved_ads_cache", [("user_id", 1), ("phone", 1)], {"unique": True, "name": "idx_saved_ads_user_phone"}),
+
+        # ── V2: Activity Events, Support Tickets, Payments, Ad Drafts ───
+        ("activity_events", "event_id", {"unique": True}),
+        ("activity_events", [("scope", 1), ("user_id", 1), ("created_at", -1)], {"name": "idx_activity_user_time"}),
+        ("activity_events", "created_at", {"name": "idx_activity_ttl", "expireAfterSeconds": 7776000}),
+        ("support_tickets", "ticket_id", {"unique": True}),
+        ("support_tickets", [("user_id", 1), ("updated_at", -1)], {"name": "idx_tickets_user"}),
+        ("support_tickets", [("status", 1), ("updated_at", -1)], {"name": "idx_tickets_status"}),
+        ("payment_records", "record_id", {"unique": True}),
+        ("payment_records", [("user_id", 1), ("created_at", -1)], {"name": "idx_payments_user"}),
+        ("payment_records", [("status", 1), ("created_at", -1)], {"name": "idx_payments_status"}),
+        ("ad_drafts", "draft_id", {"unique": True}),
+        ("ad_drafts", [("user_id", 1), ("updated_at", -1)], {"name": "idx_ad_drafts_user"}),
     ]
 
     created = 0

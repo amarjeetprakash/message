@@ -101,40 +101,76 @@ def build_connection_success_text(phone: str, plan: dict) -> str:
 
 🚀 Open the dashboard to configure target groups!
 """
-async def safe_reply(update, text: str, reply_markup=None, parse_mode="Markdown"):
+async def safe_reply(update, text: str, reply_markup=None, parse_mode="Markdown", disable_web_page_preview: bool = True):
     """
-    Safely send or edit a message, handling common Telegram errors
-    like 'Message is not modified' or 'User blocked the bot'.
+    Safely edit or send a message across text and photo messages.
+    Handles 'Message is not modified', 'no text in message to edit' (photo captions),
+    'Message can't be edited', and 'User blocked the bot'.
     """
     from telegram.error import BadRequest, Forbidden
-    
+
     try:
-        # 1. Try to edit if it's a callback
-        if update.callback_query:
+        query = getattr(update, "callback_query", None)
+        if query and getattr(query, "message", None):
+            msg = query.message
+            is_media = bool(getattr(msg, "photo", None) or getattr(msg, "video", None) or getattr(msg, "document", None) or getattr(msg, "animation", None))
             try:
-                await update.callback_query.edit_message_text(
-                    text=text,
-                    reply_markup=reply_markup,
-                    parse_mode=parse_mode
-                )
+                if is_media:
+                    await query.edit_message_caption(
+                        caption=text[:1024] if len(text) > 1024 else text,
+                        reply_markup=reply_markup,
+                        parse_mode=parse_mode,
+                    )
+                else:
+                    await query.edit_message_text(
+                        text=text,
+                        reply_markup=reply_markup,
+                        parse_mode=parse_mode,
+                        disable_web_page_preview=disable_web_page_preview,
+                    )
                 return
             except BadRequest as e:
-                # Common harmless error when refreshing dashboard with same data
-                if "Message is not modified" in str(e):
+                err_lower = str(e).lower()
+                if "message is not modified" in err_lower:
                     return
-                # If editing fails for other reasons (e.g. message too old), try sending new
-                pass
-        
-        # 2. Send new message as final fallback
-        await update.effective_chat.send_message(
-            text=text,
-            reply_markup=reply_markup,
-            parse_mode=parse_mode
-        )
+                # If caption too long or message cannot be edited, delete media and send clean text
+                if is_media and ("caption" in err_lower or "there is no text" in err_lower):
+                    try:
+                        await msg.delete()
+                    except Exception:
+                        pass
+                elif "can't parse entities" in err_lower and parse_mode:
+                    # Fallback without parse_mode so the user never hits a dead screen
+                    try:
+                        await query.edit_message_text(
+                            text=text,
+                            reply_markup=reply_markup,
+                            parse_mode=None,
+                            disable_web_page_preview=disable_web_page_preview,
+                        )
+                        return
+                    except Exception:
+                        pass
+        chat = getattr(update, "effective_chat", None)
+        if chat:
+            try:
+                await chat.send_message(
+                    text=text,
+                    reply_markup=reply_markup,
+                    parse_mode=parse_mode,
+                    disable_web_page_preview=disable_web_page_preview,
+                )
+            except BadRequest as e:
+                if "can't parse entities" in str(e).lower() and parse_mode:
+                    await chat.send_message(
+                        text=text,
+                        reply_markup=reply_markup,
+                        parse_mode=None,
+                        disable_web_page_preview=disable_web_page_preview,
+                    )
     except Forbidden:
         pass
     except Exception as e:
-        # Check again in the outer catch for "not modified" just in case
         if "Message is not modified" not in str(e):
             import logging
             logging.getLogger(__name__).error(f"safe_reply failed: {e}")

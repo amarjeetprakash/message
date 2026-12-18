@@ -1,168 +1,106 @@
 """
-Start and welcome handler for Main Bot.
+Start and Home handler for Main Bot — minimal, fast, message-editing SaaS welcome screen.
 """
 
-from typing import Optional
+import asyncio
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from db.models import create_user, get_plan, get_all_user_sessions
+from db.models import create_user, get_plan, get_all_user_sessions, get_user_groups
 from main_bot.utils.keyboards import get_welcome_keyboard
+from main_bot.utils.ui import (
+    safe_answer,
+    render_screen,
+    get_plan_state,
+    format_forwarding_badge,
+    escape_markdown,
+)
 from core.config import OWNER_ID
-from shared.utils import escape_markdown
 from shared.decorators import require_channel_join
 
 
-async def get_user_profile_photo(bot, user_id: int) -> Optional[str]:
-    """Fetch the user's profile photo file ID, if available."""
-    try:
-        photos = await bot.get_user_profile_photos(user_id=user_id, limit=1)
-        if photos and photos.total_count > 0:
-            # Get largest photo size
-            return photos.photos[0][-1].file_id
-    except Exception as e:
-        import logging
-        logging.getLogger(__name__).warning(f"Failed to fetch profile photo for user {user_id}: {e}")
-    return None
-
-
 async def build_welcome_text(user) -> tuple[str, bool]:
-    """Build personalized welcome text. Returns (text, is_premium)."""
-    first_name = user.first_name or "User"
-    last_name = user.last_name or ""
-    full_name = escape_markdown(f"{first_name} {last_name}".strip())
-    username = escape_markdown(f"@{user.username}" if user.username else "Not set")
+    """Build concise personalized SaaS welcome card. Returns (text, is_owner)."""
+    first_name = escape_markdown(user.first_name or "there")
     user_id = user.id
 
-    # Get account and plan info
-    plan = await get_plan(user_id)
-    sessions = await get_all_user_sessions(user_id)
-    accounts_count = len(sessions) if sessions else 0
+    plan, sessions, groups = await asyncio.gather(
+        get_plan(user_id),
+        get_all_user_sessions(user_id),
+        get_user_groups(user_id),
+    )
 
-    # Plan badge
-    import datetime
-    now_utc = datetime.datetime.utcnow()
-    if plan and plan.get("status") == "active" and bool(plan.get("expires_at")) and plan["expires_at"] > now_utc:
-        total_seconds = max(0, int((plan["expires_at"] - now_utc).total_seconds()))
-        days_left = total_seconds // 86400
-        plan_tag = f"💎 PREMIUM ({days_left}d left)"
-        is_premium = True
-    else:
-        plan_tag = "⚪ Free User"
-        is_premium = False
+    plan_state = get_plan_state(user_id, plan)
+    acc_count = len(sessions) if sessions else 0
+    has_connected = any(s.get("connected") for s in sessions) if sessions else False
+    total_groups = len(groups) if groups else 0
+    active_groups = len([g for g in groups if g.get("enabled", True)]) if groups else 0
+    fwd_badge = format_forwarding_badge(has_connected, active_groups, total_groups)
 
-    # Premium/Owner/Free View
-    text = f"""
-⚡ *Welcome TO Spinify Ads Bot* ⚡
-
-👤 *Profile Info:*
-├─ 🆔 *User ID:* `{user_id}`
-├─ 🌐 *Username:* {username}
-├─ 💳 *Plan:* {plan_tag}
-└─ 📱 *Sessions:* `{accounts_count}` connected
-"""
-    return text, is_premium
+    text = (
+        f"⚡ *Spinify Ads* — Control Panel\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"Hi *{first_name}*, welcome back.\n\n"
+        f"• *Plan:* {plan_state['badge']} ({plan_state['time_left']})\n"
+        f"• *Status:* {fwd_badge}\n"
+        f"• *Accounts:* `{acc_count}` connected\n"
+        f"• *Groups:* `{active_groups}/{total_groups}` active\n\n"
+        f"Choose a section below:"
+    )
+    return text, (user_id == OWNER_ID)
 
 
 @require_channel_join
 async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /start command and deep links."""
     user = update.effective_user
-    args = context.args
+    args = context.args or []
 
-    # Check for connected deep link
-    show_dashboard_link = False
-
-    if args:
-        arg = args[0]
-        if arg == "connected":
-            show_dashboard_link = True
-
-    # Create or get user
     await create_user(user.id)
     from models.user import update_user_profile
     await update_user_profile(user.id, user.username, user.first_name, user.last_name)
 
-    if show_dashboard_link:
+    if args and args[0] == "connected":
         from main_bot.handlers.dashboard import show_dashboard
         await show_dashboard(update, context)
         return
 
-    # Build personalized welcome
-    welcome_text, is_premium = await build_welcome_text(user)
-    keyboard = get_welcome_keyboard()
-
-    photo_file_id = await get_user_profile_photo(context.bot, user.id)
-
-    if photo_file_id:
-        await update.message.reply_photo(
-            photo=photo_file_id,
-            caption=welcome_text,
-            parse_mode="Markdown",
-            reply_markup=keyboard
-        )
-    else:
-        await update.message.reply_text(
-            welcome_text,
-            parse_mode="Markdown",
-            reply_markup=keyboard,
-        )
+    welcome_text, is_owner = await build_welcome_text(user)
+    keyboard = get_welcome_keyboard(is_owner=is_owner)
+    await render_screen(update, welcome_text, reply_markup=keyboard)
 
 
 @require_channel_join
 async def home_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle home button callback - return to welcome screen."""
+    """Handle Home button — edits existing message cleanly without flicker."""
     query = update.callback_query
-    await query.answer()
+    await safe_answer(query)
+    context.user_data.pop("waiting_for", None)
 
     user = update.effective_user
     from models.user import update_user_profile
     await update_user_profile(user.id, user.username, user.first_name, user.last_name)
-    
-    welcome_text, is_premium = await build_welcome_text(user)
-    keyboard = get_welcome_keyboard()
 
-    photo_file_id = await get_user_profile_photo(context.bot, user.id)
-
-    if photo_file_id:
-        try:
-            await query.message.delete()
-        except Exception:
-            pass
-        await context.bot.send_photo(
-            chat_id=user.id,
-            photo=photo_file_id,
-            caption=welcome_text,
-            parse_mode="Markdown",
-            reply_markup=keyboard
-        )
-    else:
-        try:
-            await query.edit_message_text(
-                welcome_text,
-                parse_mode="Markdown",
-                reply_markup=keyboard,
-            )
-        except Exception:
-            await context.bot.send_message(
-                chat_id=user.id,
-                text=welcome_text,
-                parse_mode="Markdown",
-                reply_markup=keyboard
-            )
+    welcome_text, is_owner = await build_welcome_text(user)
+    keyboard = get_welcome_keyboard(is_owner=is_owner)
+    await render_screen(update, welcome_text, reply_markup=keyboard)
 
 
 async def check_channel_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle callback for Joined verification button."""
+    """Handle verification callback after joining required channels."""
     query = update.callback_query
     user_id = update.effective_user.id
-    
+
     from shared.decorators import get_missing_channels
     missing_targets = await get_missing_channels(context.bot, user_id)
-            
+
     if not missing_targets:
-        await query.answer("✅ Verification successful!", show_alert=True)
+        await safe_answer(query, "✅ Verified! Welcome.", show_alert=True)
         await home_callback(update, context)
     else:
         missing_mentions = ", ".join(missing_targets)
-        await query.answer(f"❌ You have not joined {missing_mentions} yet. Please join and try again.", show_alert=True)
+        await safe_answer(
+            query,
+            f"❌ Please join {missing_mentions} first, then tap Joined again.",
+            show_alert=True,
+        )

@@ -29,8 +29,9 @@ async def get_redis_pool() -> ArqRedis:
     """Get or create the shared ARQ Redis connection pool."""
     global _pool
     if _pool is None:
-        _pool = await create_pool(get_redis_settings())
-        logger.info(f"Redis pool created → {REDIS_URL}")
+        settings = get_redis_settings()
+        _pool = await create_pool(settings)
+        logger.info(f"Redis pool created → {settings.host}:{settings.port}/{settings.database}")
     return _pool
 
 

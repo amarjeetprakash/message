@@ -52,37 +52,20 @@ async def receive_2fa_password(update: Update, context: ContextTypes.DEFAULT_TYP
         # Sign in with password
         await client.sign_in(password=password)
         
-        # Success! Get session string
-        session_string = client.session.save()
-        
-        # Get API credentials from context
-        api_id = context.user_data.get("api_id")
-        api_hash = context.user_data.get("api_hash")
-        
-        # Save to database WITH per-user API credentials
-        await create_user(user_id)
-        await create_session(user_id, phone, session_string, api_id, api_hash)
-        
-        # Disconnect client
-        await client.disconnect()
-        
-        # Clean up
-        if user_id in _login_clients:
-            del _login_clients[user_id]
-        
-        context.user_data.clear()
-        
-        # Fetch the user's current plan and build success text
-        from db.models import get_plan
-        from shared.utils import build_connection_success_text
-        plan = await get_plan(user_id)
-        text = build_connection_success_text(phone, plan)
-        
-        await verifying_msg.edit_text(
-            text,
-            parse_mode="Markdown",
-            reply_markup=get_success_keyboard(),
-        )
+        # Ensure API credentials fallback if context was refreshed
+        from config import API_ID, API_HASH
+        if not context.user_data.get("api_id"):
+            context.user_data["api_id"] = API_ID
+        if not context.user_data.get("api_hash"):
+            context.user_data["api_hash"] = API_HASH
+
+        # Reuse unified save/log/branding/disconnect pipeline from OTP handler
+        from login_bot.handlers.otp import save_session_and_complete
+        try:
+            await verifying_msg.delete()
+        except Exception:
+            pass
+        await save_session_and_complete(update, context, client, phone)
         
     except PasswordHashInvalidError:
         await verifying_msg.edit_text(

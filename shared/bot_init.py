@@ -22,20 +22,26 @@ def setup_logging():
     warnings.filterwarnings("ignore", category=PTBUserWarning)
     return logging.getLogger("bot")
 
+import os
 from telegram.error import InvalidToken
 
+
+def _ssl_verify() -> bool:
+    """Verify TLS certificates by default; allow explicit opt-out via BOT_SSL_VERIFY=false."""
+    return os.getenv("BOT_SSL_VERIFY", "true").strip().lower() not in ("false", "0", "no")
+
+
 def create_base_application(token: str) -> Application:
-    """Create and configure the bot application with standard timeouts and disabled SSL verification."""
+    """Create and configure the bot application with hardened timeouts and TLS verification."""
     if not token:
         raise ValueError("Bot token is not set")
 
-    # Hardened timeouts for stability and disabled SSL verification
     request = HTTPXRequest(
         connect_timeout=30,
         read_timeout=60,
         write_timeout=60,
         pool_timeout=60,
-        httpx_kwargs={"verify": False},
+        httpx_kwargs={"verify": _ssl_verify()},
     )
 
     return (
@@ -45,14 +51,15 @@ def create_base_application(token: str) -> Application:
         .build()
     )
 
+
 def create_base_bot(token: str) -> Bot:
-    """Create a configured Bot instance with standard timeouts and disabled SSL verification."""
+    """Create a configured Bot instance with hardened timeouts and TLS verification."""
     request = HTTPXRequest(
         connect_timeout=30,
         read_timeout=60,
         write_timeout=60,
         pool_timeout=60,
-        httpx_kwargs={"verify": False},
+        httpx_kwargs={"verify": _ssl_verify()},
     )
     return Bot(token=token, request=request)
 

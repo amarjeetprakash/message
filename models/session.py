@@ -129,12 +129,16 @@ async def mark_session_disabled(user_id: int, phone: str, reason: str):
 
 
 async def reset_session_auth_fails(user_id: int, phone: str):
-    """Clear auth failure counter after successful connection."""
+    """Clear auth failure counter and disabled flags after a successful connection."""
     db = get_database()
     await db.sessions.update_one(
         {"user_id": user_id, "phone": phone},
         {
-            "$set": {"auth_fail_count": 0},
-            "$unset": {"last_auth_fail": ""},
+            "$set": {
+                "auth_fail_count": 0,
+                "last_auth_fail": None,
+                "worker_disabled": False,
+                "disabled_reason": None,
+            }
         },
     )

@@ -1,93 +1,52 @@
 """
-Profile handler for Main Bot.
-Displays user profile with Telegram info, plan, and account statistics.
+Redesigned Profile handler for Main Bot.
 """
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from db.models import get_user_profile_data, get_plan
+from db.models import get_user_profile_data
 from main_bot.utils.keyboards import get_profile_keyboard
-from shared.utils import escape_markdown
-import datetime
+from main_bot.utils.ui import (
+    safe_answer,
+    render_screen,
+    get_plan_state,
+    format_relative_time,
+    escape_markdown,
+)
 
 
 async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle profile button callback — show user profile card."""
+    """Display clean user profile summary."""
     query = update.callback_query
-    await query.answer()
+    await safe_answer(query)
 
     user = update.effective_user
     user_id = user.id
-    first_name = user.first_name or "User"
-    last_name = user.last_name or ""
+    full_name = escape_markdown(f"{user.first_name or 'User'} {user.last_name or ''}".strip())
     username = escape_markdown(f"@{user.username}" if user.username else "Not set")
-    full_name = escape_markdown(f"{first_name} {last_name}".strip())
 
-    # Fetch aggregated profile data
     data = await get_user_profile_data(user_id)
+    plan_state = get_plan_state(user_id, data.get("plan"))
+    config = data.get("config") or {}
 
-    # Plan info
-    plan = data.get("plan")
-    now_utc = datetime.datetime.utcnow()
-    if plan and plan.get("status") == "active" and bool(plan.get("expires_at")) and plan["expires_at"] > now_utc:
-        total_seconds = max(0, int((plan["expires_at"] - now_utc).total_seconds()))
-        days_left = total_seconds // 86400
-        hours_left = (total_seconds % 86400) // 3600
+    copy_s = "ON" if (plan_state["is_premium"] and config.get("copy_mode")) else "OFF"
+    shuffle_s = "ON" if (plan_state["is_premium"] and config.get("shuffle_mode")) else "OFF"
+    resp_s = "ON" if config.get("auto_reply_enabled") else "OFF"
 
-        plan_badge = "PREMIUM"
-
-        if days_left > 0:
-            plan_line = f"{plan_badge} -- {days_left}d {hours_left}h left"
-        else:
-            plan_line = f"{plan_badge} -- {hours_left}h left"
-    elif plan:
-        plan_line = "EXPIRED"
-    else:
-        plan_line = "No Plan"
-
-    # Sessions
-    sessions = data.get("sessions", [])
-    accounts_count = len(sessions)
-
-    # Stats
-    total_sent = data.get("total_sent", 0)
-    success_rate = data.get("success_rate", 0)
-    total_groups = data.get("total_groups", 0)
-    enabled_groups = data.get("enabled_groups", 0)
-
-    # Config
-    config = data.get("config", {})
-    copy_mode = "ON" if config.get("copy_mode") else "OFF"
-    shuffle_mode = "ON" if config.get("shuffle_mode") else "OFF"
-    responder = "ON" if config.get("auto_reply_enabled") else "OFF"
-
-
-    profile_text = f"""
-*YOUR PROFILE*
-
-*Name:* {full_name}
-*Username:* {username}
-*User ID:* `{user_id}`
-
-*SUBSCRIPTION*
-  Plan: {plan_line}
-
-*ACCOUNTS:* {accounts_count} connected
-*GROUPS:* {enabled_groups}/{total_groups} active
-
-*FORWARDING STATS*
-  Total Sent: {total_sent}
-  Success Rate: {success_rate}%
-
-*SETTINGS*
-  Copy Mode: {copy_mode}
-  Shuffle: {shuffle_mode}
-  Responder: {responder}
-"""
-
-    await query.edit_message_text(
-        profile_text,
-        parse_mode="Markdown",
-        reply_markup=get_profile_keyboard(),
+    text = (
+        "👤 *Your Profile*\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"• *Name:* {full_name}\n"
+        f"• *Username:* {username}\n"
+        f"• *User ID:* `{user_id}`\n\n"
+        f"💎 *Plan:* {plan_state['badge']} ({plan_state['time_left']})\n"
+        f"📱 *Accounts:* `{len(data.get('sessions', []))}` connected\n"
+        f"👥 *Groups:* `{data.get('enabled_groups', 0)}/{data.get('total_groups', 0)}` active\n\n"
+        "📊 *Lifetime Stats*\n"
+        f"• *Total Sent:* `{data.get('total_sent', 0)}`\n"
+        f"• *Success Rate:* `{data.get('success_rate', 0)}%`\n"
+        f"• *Last Active:* {format_relative_time(data.get('last_active'))}\n\n"
+        f"⚙️ Copy `{copy_s}` · Shuffle `{shuffle_s}` · Reply `{resp_s}`"
     )
+    await render_screen(update, text, reply_markup=get_profile_keyboard())
