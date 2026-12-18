@@ -1,7 +1,8 @@
 """
-Start and Home handler for Main Bot — minimal, fast, message-editing SaaS welcome screen.
+Start and Home handler for Main Bot — clean executive Telegram HTML SaaS card.
 """
 
+import html
 import asyncio
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -12,16 +13,33 @@ from main_bot.utils.ui import (
     safe_answer,
     render_screen,
     get_plan_state,
-    format_forwarding_badge,
-    escape_markdown,
 )
-from core.config import OWNER_ID
+from config import OWNER_ID
 from shared.decorators import require_channel_join
 
 
+def _clean_plan_line(plan_state: dict) -> str:
+    if plan_state["is_owner"]:
+        return "Owner · Lifetime"
+    if plan_state["is_premium"]:
+        tl = plan_state.get("time_left") or ""
+        return f"Premium · {tl} left" if tl and tl != "—" else "Premium"
+    return "Free Plan"
+
+
+def _clean_status_line(has_connected: bool, active_groups: int, total_groups: int) -> str:
+    if not has_connected:
+        return "⚪ No Account Connected"
+    if total_groups == 0:
+        return "🟡 Ready — No Groups"
+    if active_groups == 0:
+        return "⏸ Paused"
+    return "🟢 Active"
+
+
 async def build_welcome_text(user) -> tuple[str, bool]:
-    """Build concise personalized SaaS welcome card. Returns (text, is_owner)."""
-    first_name = escape_markdown(user.first_name or "there")
+    """Build executive HTML welcome card. Returns (html_text, is_owner)."""
+    first_name = html.escape(user.first_name or "there")
     user_id = user.id
 
     plan, sessions, groups = await asyncio.gather(
@@ -35,17 +53,21 @@ async def build_welcome_text(user) -> tuple[str, bool]:
     has_connected = any(s.get("connected") for s in sessions) if sessions else False
     total_groups = len(groups) if groups else 0
     active_groups = len([g for g in groups if g.get("enabled", True)]) if groups else 0
-    fwd_badge = format_forwarding_badge(has_connected, active_groups, total_groups)
+
+    plan_line = html.escape(_clean_plan_line(plan_state))
+    status_line = _clean_status_line(has_connected, active_groups, total_groups)
 
     text = (
-        f"⚡ *Spinify Ads* — Control Panel\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"Hi *{first_name}*, welcome back.\n\n"
-        f"• *Plan:* {plan_state['badge']} ({plan_state['time_left']})\n"
-        f"• *Status:* {fwd_badge}\n"
-        f"• *Accounts:* `{acc_count}` connected\n"
-        f"• *Groups:* `{active_groups}/{total_groups}` active\n\n"
-        f"Choose a section below:"
+        f"<b>Spinify Ads</b>\n"
+        f"<i>Automated Telegram Campaign Console</i>\n\n"
+        f"Welcome back, <b>{first_name}</b>.\n\n"
+        f"<blockquote>"
+        f"<b>Plan</b>        {plan_line}\n"
+        f"<b>Status</b>      {status_line}\n"
+        f"<b>Accounts</b>    <code>{acc_count}</code> connected\n"
+        f"<b>Groups</b>      <code>{active_groups} / {total_groups}</code> active"
+        f"</blockquote>\n\n"
+        f"Select a workspace below:"
     )
     return text, (user_id == OWNER_ID)
 
@@ -67,7 +89,7 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     welcome_text, is_owner = await build_welcome_text(user)
     keyboard = get_welcome_keyboard(is_owner=is_owner)
-    await render_screen(update, welcome_text, reply_markup=keyboard)
+    await render_screen(update, welcome_text, reply_markup=keyboard, parse_mode="HTML")
 
 
 @require_channel_join
@@ -83,7 +105,7 @@ async def home_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     welcome_text, is_owner = await build_welcome_text(user)
     keyboard = get_welcome_keyboard(is_owner=is_owner)
-    await render_screen(update, welcome_text, reply_markup=keyboard)
+    await render_screen(update, welcome_text, reply_markup=keyboard, parse_mode="HTML")
 
 
 async def check_channel_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -95,12 +117,12 @@ async def check_channel_join_callback(update: Update, context: ContextTypes.DEFA
     missing_targets = await get_missing_channels(context.bot, user_id)
 
     if not missing_targets:
-        await safe_answer(query, "✅ Verified! Welcome.", show_alert=True)
+        await safe_answer(query, "Verified! Welcome.", show_alert=True)
         await home_callback(update, context)
     else:
         missing_mentions = ", ".join(missing_targets)
         await safe_answer(
             query,
-            f"❌ Please join {missing_mentions} first, then tap Joined again.",
+            f"Please join {missing_mentions} first, then tap Verify again.",
             show_alert=True,
         )

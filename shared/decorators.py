@@ -125,17 +125,15 @@ def require_channel_join(func):
         if not missing_targets:
             return await func(update, context, *args, **kwargs)
             
-        # 2. Access denied - send join channel/chat prompt
-        missing_mentions = ", ".join(missing_targets)
-        text = f"""
-⚠️ *MEMBERSHIP REQUIRED*
-
-To use the **Spinify Ads Bot**, you must be a member of: {missing_mentions}.
-
-📢 *Join to receive updates, guides, and support!*
-
-👇 *Please join and click 'Joined ✅' below:*
-"""
+        # 2. Access denied - send clean HTML membership prompt
+        import html
+        from shared.utils import safe_reply
+        items = "\n".join(f"• {html.escape(t)}" for t in missing_targets)
+        text = (
+            "<b>Channel Membership Required</b>\n\n"
+            f"<blockquote>To use <b>Spinify Ads</b>, please join:\n{items}</blockquote>\n\n"
+            "Tap <b>Verify Membership</b> after joining."
+        )
         from config import CHANNEL_USERNAME
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         buttons = []
@@ -143,31 +141,24 @@ To use the **Spinify Ads Bot**, you must be a member of: {missing_mentions}.
         if CHANNEL_USERNAME:
             channel_clean = CHANNEL_USERNAME.lstrip('@')
             if f"@{channel_clean}".lower() in missing_lower:
-                buttons.append([InlineKeyboardButton("📢 Join Channel", url=f"https://t.me/{channel_clean}")])
+                buttons.append([InlineKeyboardButton("Join Channel", url=f"https://t.me/{channel_clean}")])
         if "@spinifysupport" in missing_lower:
-            buttons.append([InlineKeyboardButton("💬 Join Group", url="https://t.me/SpinifySupport")])
+            buttons.append([InlineKeyboardButton("Join Support Group", url="https://t.me/SpinifySupport")])
             
         if not buttons:
             channel_clean = CHANNEL_USERNAME.lstrip('@') if CHANNEL_USERNAME else "SpinifyAdsBot"
-            buttons.append([InlineKeyboardButton("📢 Join Channel", url=f"https://t.me/{channel_clean}")])
-            buttons.append([InlineKeyboardButton("💬 Join Group", url="https://t.me/SpinifySupport")])
+            buttons.append([InlineKeyboardButton("Join Channel", url=f"https://t.me/{channel_clean}")])
+            buttons.append([InlineKeyboardButton("Join Support Group", url="https://t.me/SpinifySupport")])
             
-        buttons.append([InlineKeyboardButton("Joined ✅", callback_data="check_channel_join")])
+        buttons.append([InlineKeyboardButton("Verify Membership", callback_data="check_channel_join")])
         keyboard = InlineKeyboardMarkup(buttons)
         
         if update.callback_query:
-            await update.callback_query.answer("Membership required!", show_alert=True)
-            await update.callback_query.edit_message_text(
-                text,
-                parse_mode="Markdown",
-                reply_markup=keyboard
-            )
-        else:
-            await update.message.reply_text(
-                text,
-                parse_mode="Markdown",
-                reply_markup=keyboard
-            )
+            try:
+                await update.callback_query.answer("Membership required", show_alert=True)
+            except Exception:
+                pass
+        await safe_reply(update, text, reply_markup=keyboard, parse_mode="HTML")
         return None
         
     return wrapper

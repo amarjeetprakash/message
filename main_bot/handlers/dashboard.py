@@ -3,6 +3,7 @@ Redesigned Dashboard handler for Main Bot.
 Real-time overview hub with consistent navigation and quick actions.
 """
 
+import html
 import asyncio
 from telegram import Update, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
@@ -36,9 +37,9 @@ from main_bot.utils.ui import (
 
 
 async def show_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Render real-time SaaS dashboard."""
+    """Render clean executive HTML SaaS dashboard."""
     user_id = update.effective_user.id
-    user_name = escape_markdown(update.effective_user.first_name or "User")
+    user_name = html.escape(update.effective_user.first_name or "User")
 
     sessions, plan, config, groups, global_settings = await asyncio.gather(
         get_all_user_sessions(user_id),
@@ -76,42 +77,51 @@ async def show_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE):
         today_success += st.get("today_success", 0)
         last_active = format_relative_time(st.get("last_active"))
         health = s.get("health_score")
-        health_str = f" · ❤️ {health}%" if isinstance(health, (int, float)) else ""
-        disp_phone = mask_phone_number(phone, mask=bool(config.get("mask_phones", True)))
+        health_str = f" · {health}%" if isinstance(health, (int, float)) else ""
+        disp_phone = html.escape(mask_phone_number(phone, mask=bool(config.get("mask_phones", True))))
         account_lines.append(
-            f"{icon} `{escape_markdown(disp_phone)}`{health_str}\n"
-            f"   └ {sends} sent · {rate}% · {last_active}"
+            f"{icon} <code>{disp_phone}</code>{health_str}\n"
+            f"   <i>{sends} sent · {rate}% · {html.escape(last_active)}</i>"
         )
 
-    accounts_block = "\n".join(account_lines[:6]) if account_lines else "⚪ No accounts linked yet"
+    accounts_block = "\n".join(account_lines[:6]) if account_lines else "<i>No accounts connected yet.</i>"
     if len(account_lines) > 6:
-        accounts_block += f"\n_+{len(account_lines) - 6} more — open Accounts_"
+        accounts_block += f"\n<i>+{len(account_lines) - 6} more — open Accounts</i>"
 
     today_rate = round((today_success / today_sent) * 100, 1) if today_sent > 0 else 0
-    fwd_badge = format_forwarding_badge(has_connected, active_groups, total_groups)
-    night_force = (global_settings.get("night_mode_force") or "auto").upper()
+    plan_line = (
+        "Owner · Lifetime"
+        if plan_state["is_owner"]
+        else (f"Premium · {plan_state['time_left']} left" if is_premium else "Free Plan")
+    )
+    status_line = (
+        "🟢 Active" if (has_connected and active_groups > 0)
+        else ("⏸ Paused" if (has_connected and total_groups > 0)
+              else ("🟡 No Groups" if has_connected else "⚪ No Account"))
+    )
+    night_force = html.escape((global_settings.get("night_mode_force") or "auto").upper())
 
     interval = config.get("interval_min", MIN_INTERVAL_MINUTES) if is_premium else 20
-    send_mode = (config.get("send_mode") or "sequential").title() if is_premium else "Sequential"
+    send_mode = html.escape((config.get("send_mode") or "sequential").title() if is_premium else "Sequential")
     group_gap = int(config.get("group_gap") or GROUP_GAP_SECONDS)
     msg_gap = int(config.get("message_gap") or MESSAGE_GAP_SECONDS)
     copy_str = "ON" if (is_premium and config.get("copy_mode")) else "OFF"
     shuffle_str = "ON" if (is_premium and config.get("shuffle_mode")) else "OFF"
     resp_str = "ON" if config.get("auto_reply_enabled") else "OFF"
+    fail_note = f" · {failing_groups} failing" if failing_groups else ""
 
     text = (
-        f"📊 *Dashboard* — {user_name}\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"• *Plan:* {plan_state['badge']} ({plan_state['time_left']})\n"
-        f"• *Status:* {fwd_badge} · Night: `{night_force}`\n\n"
-        f"👥 *Groups:* `{active_groups}` active · `{paused_groups}` paused"
-        + (f" · `{failing_groups}` failing" if failing_groups else "")
-        + f"\n"
-        f"📨 *24h:* `{today_success}/{today_sent}` delivered ({today_rate}%)\n"
-        f"📈 *Lifetime:* `{total_sent}` sent\n\n"
-        f"📱 *Accounts ({len(sessions)}):*\n{accounts_block}\n\n"
-        f"⚙️ *Config:* `{interval}m` · `{send_mode}` · Gaps `{group_gap}s/{msg_gap}s`\n"
-        f"   Copy `{copy_str}` · Shuffle `{shuffle_str}` · Reply `{resp_str}`"
+        f"<b>Dashboard</b> · {user_name}\n\n"
+        f"<blockquote>"
+        f"<b>Plan</b>      {html.escape(plan_line)}\n"
+        f"<b>Status</b>    {status_line} · Night <code>{night_force}</code>\n"
+        f"<b>Groups</b>    <code>{active_groups}</code> active · <code>{paused_groups}</code> paused{fail_note}\n"
+        f"<b>24h</b>       <code>{today_success}/{today_sent}</code> ({today_rate}%) · Lifetime <code>{total_sent}</code>"
+        f"</blockquote>\n\n"
+        f"<b>Accounts ({len(sessions)})</b>\n{accounts_block}\n\n"
+        f"<b>Configuration</b>\n"
+        f"<code>{interval}m</code> · {send_mode} · Gaps <code>{group_gap}s / {msg_gap}s</code>\n"
+        f"Copy <code>{copy_str}</code> · Shuffle <code>{shuffle_str}</code> · Reply <code>{resp_str}</code>"
     )
 
     keyboard = get_dashboard_keyboard(
@@ -123,7 +133,7 @@ async def show_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     switcher = build_account_switcher_row(sessions, active_phone, "dashboard")
     if switcher:
         keyboard = InlineKeyboardMarkup([switcher, *keyboard.inline_keyboard])
-    await render_screen(update, text, reply_markup=keyboard)
+    await render_screen(update, text, reply_markup=keyboard, parse_mode="HTML")
 
 
 async def dashboard_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):

@@ -104,10 +104,15 @@ def build_connection_success_text(phone: str, plan: dict) -> str:
 async def safe_reply(update, text: str, reply_markup=None, parse_mode="Markdown", disable_web_page_preview: bool = True):
     """
     Safely edit or send a message across text and photo messages.
-    Handles 'Message is not modified', 'no text in message to edit' (photo captions),
-    'Message can't be edited', and 'User blocked the bot'.
+    Handles 'Message is not modified', photo captions, entity parse errors,
+    and 'User blocked the bot' without leaking raw markup.
     """
     from telegram.error import BadRequest, Forbidden
+
+    def _strip_markup(raw: str) -> str:
+        if parse_mode and parse_mode.upper() == "HTML":
+            return re.sub(r"<[^>]+>", "", raw)
+        return raw
 
     try:
         query = getattr(update, "callback_query", None)
@@ -133,17 +138,15 @@ async def safe_reply(update, text: str, reply_markup=None, parse_mode="Markdown"
                 err_lower = str(e).lower()
                 if "message is not modified" in err_lower:
                     return
-                # If caption too long or message cannot be edited, delete media and send clean text
                 if is_media and ("caption" in err_lower or "there is no text" in err_lower):
                     try:
                         await msg.delete()
                     except Exception:
                         pass
                 elif "can't parse entities" in err_lower and parse_mode:
-                    # Fallback without parse_mode so the user never hits a dead screen
                     try:
                         await query.edit_message_text(
-                            text=text,
+                            text=_strip_markup(text),
                             reply_markup=reply_markup,
                             parse_mode=None,
                             disable_web_page_preview=disable_web_page_preview,
@@ -163,7 +166,7 @@ async def safe_reply(update, text: str, reply_markup=None, parse_mode="Markdown"
             except BadRequest as e:
                 if "can't parse entities" in str(e).lower() and parse_mode:
                     await chat.send_message(
-                        text=text,
+                        text=_strip_markup(text),
                         reply_markup=reply_markup,
                         parse_mode=None,
                         disable_web_page_preview=disable_web_page_preview,
