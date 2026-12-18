@@ -1,10 +1,14 @@
 """
-Start and Home handler for Main Bot — clean executive Telegram HTML SaaS card.
+Start and Home handler for Main Bot — executive Telegram HTML welcome card
+with the user's profile photo (PFP) and balanced 2-column grid keyboard.
 """
 
 import html
 import asyncio
+import logging
+from typing import Optional
 from telegram import Update
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from db.models import create_user, get_plan, get_all_user_sessions, get_user_groups
@@ -16,6 +20,19 @@ from main_bot.utils.ui import (
 )
 from config import OWNER_ID
 from shared.decorators import require_channel_join
+
+logger = logging.getLogger(__name__)
+
+
+async def get_user_profile_photo(bot, user_id: int) -> Optional[str]:
+    """Fetch the user's latest Telegram profile photo file_id, if available."""
+    try:
+        photos = await bot.get_user_profile_photos(user_id=user_id, limit=1)
+        if photos and photos.total_count > 0 and photos.photos:
+            return photos.photos[0][-1].file_id
+    except Exception as e:
+        logger.debug(f"Could not fetch profile photo for {user_id}: {e}")
+    return None
 
 
 def _clean_plan_line(plan_state: dict) -> str:
@@ -72,6 +89,47 @@ async def build_welcome_text(user) -> tuple[str, bool]:
     return text, (user_id == OWNER_ID)
 
 
+async def _send_welcome_with_pfp(update: Update, context: ContextTypes.DEFAULT_TYPE, user):
+    """Send or edit the welcome screen with the user's PFP whenever available."""
+    welcome_text, is_owner = await build_welcome_text(user)
+    keyboard = get_welcome_keyboard(is_owner=is_owner)
+    photo_file_id = await get_user_profile_photo(context.bot, user.id)
+
+    query = getattr(update, "callback_query", None)
+    if photo_file_id:
+        # If returning Home on an existing photo message, edit caption in place (no flicker)
+        if query and query.message and getattr(query.message, "photo", None):
+            try:
+                await query.edit_message_caption(
+                    caption=welcome_text,
+                    parse_mode="HTML",
+                    reply_markup=keyboard,
+                )
+                return
+            except BadRequest as e:
+                if "message is not modified" in str(e).lower():
+                    return
+        # Otherwise remove old text menu message (if callback) and send clean PFP welcome card
+        if query and query.message:
+            try:
+                await query.message.delete()
+            except Exception:
+                pass
+        try:
+            await context.bot.send_photo(
+                chat_id=update.effective_chat.id,
+                photo=photo_file_id,
+                caption=welcome_text,
+                parse_mode="HTML",
+                reply_markup=keyboard,
+            )
+            return
+        except Exception as e:
+            logger.debug(f"Failed to send welcome photo for {user.id}: {e}")
+
+    await render_screen(update, welcome_text, reply_markup=keyboard, parse_mode="HTML")
+
+
 @require_channel_join
 async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /start command and deep links."""
@@ -87,14 +145,12 @@ async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_dashboard(update, context)
         return
 
-    welcome_text, is_owner = await build_welcome_text(user)
-    keyboard = get_welcome_keyboard(is_owner=is_owner)
-    await render_screen(update, welcome_text, reply_markup=keyboard, parse_mode="HTML")
+    await _send_welcome_with_pfp(update, context, user)
 
 
 @require_channel_join
 async def home_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle Home button — edits existing message cleanly without flicker."""
+    """Handle Home button — renders PFP welcome card cleanly."""
     query = update.callback_query
     await safe_answer(query)
     context.user_data.pop("waiting_for", None)
@@ -103,9 +159,7 @@ async def home_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     from models.user import update_user_profile
     await update_user_profile(user.id, user.username, user.first_name, user.last_name)
 
-    welcome_text, is_owner = await build_welcome_text(user)
-    keyboard = get_welcome_keyboard(is_owner=is_owner)
-    await render_screen(update, welcome_text, reply_markup=keyboard, parse_mode="HTML")
+    await _send_welcome_with_pfp(update, context, user)
 
 
 async def check_channel_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):

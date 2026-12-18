@@ -328,8 +328,9 @@ class UserSender:
             first_name = me.first_name or ""
             last_name = me.last_name or ""
             
-            enforced_bio = "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAdsBot • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots"
+            enforced_bio = "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots"
             old_bios = [
+                "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots",
                 "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAdsBot • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots",
                 "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ ʙʏ @SpinifyAdsBot",
                 "ᴍade easy by @automessageschedulerBot",
@@ -346,9 +347,9 @@ class UserSender:
             clean_first = re.sub(r'(?:◕|ϟ|⚡|\bVɪᴀ\b|\bVia\b|\bBʏ\b|\bBY\b|\bBy\b)\s*@[A-Za-z0-9_]+', '', first_name, flags=re.IGNORECASE).strip()
             clean_last = re.sub(r'(?:◕|ϟ|⚡|\bVɪᴀ\b|\bVia\b|\bBʏ\b|\bBY\b|\bBy\b)\s*@[A-Za-z0-9_]+', '', last_name, flags=re.IGNORECASE).strip()
             for old_suffix in [
-                "Bʏ @PhiloBots", "Bʏ @SpinifyAdsBot", "Bʏ @automessageschedulerBot",
-                "BY @PhiloBots", "BY @SpinifyAdsBot", "BY @automessageschedulerBot",
-                "By @PhiloBots", "By @SpinifyAdsBot", "By @automessageschedulerBot",
+                "Bʏ @PhiloBots", "Bʏ @SpinifyAdsBot", "Bʏ @SpinifyAd", "Bʏ @automessageschedulerBot",
+                "BY @PhiloBots", "BY @SpinifyAdsBot", "BY @SpinifyAd", "BY @automessageschedulerBot",
+                "By @PhiloBots", "By @SpinifyAdsBot", "By @SpinifyAd", "By @automessageschedulerBot",
                 "◕ @PhiloBots", "◕ @SpinifyAdsBot", "◕ @automessageschedulerBot",
                 "ϟ @PhiloBots", "ϟ @SpinifyAdsBot", "ϟ @automessageschedulerBot",
                 "ϟ Vɪᴀ @SpinifyAdsBot", "ϟ Vɪᴀ @PhiloBots", "ϟ Vɪᴀ @automessageschedulerBot",
@@ -361,7 +362,7 @@ class UserSender:
             bot_uname = (MAIN_BOT_USERNAME or "SpinifyAdsBot").lstrip("@")
             if not bot_uname or bot_uname.lower() in ["automessageschedulerbot", "philobots"]:
                 bot_uname = "SpinifyAdsBot"
-            suffix = f"Bʏ @{bot_uname}"
+            suffix = "Bʏ @SpinifyAd"
 
             if not is_paid_upgrade:
                 # ── FREE USER ENFORCEMENT ──
@@ -1571,9 +1572,9 @@ class UserSender:
         clean_first = re.sub(r'(?:◕|ϟ|⚡|\bVɪᴀ\b|\bVia\b|\bBʏ\b|\bBY\b|\bBy\b)\s*@[A-Za-z0-9_]+', '', first_name, flags=re.IGNORECASE).strip()
         clean_last = re.sub(r'(?:◕|ϟ|⚡|\bVɪᴀ\b|\bVia\b|\bBʏ\b|\bBY\b|\bBy\b)\s*@[A-Za-z0-9_]+', '', last_name, flags=re.IGNORECASE).strip()
         for old_suffix in [
-            "Bʏ @PhiloBots", "Bʏ @SpinifyAdsBot", "Bʏ @automessageschedulerBot",
-            "BY @PhiloBots", "BY @SpinifyAdsBot", "BY @automessageschedulerBot",
-            "By @PhiloBots", "By @SpinifyAdsBot", "By @automessageschedulerBot",
+            "Bʏ @PhiloBots", "Bʏ @SpinifyAdsBot", "Bʏ @SpinifyAd", "Bʏ @automessageschedulerBot",
+            "BY @PhiloBots", "BY @SpinifyAdsBot", "BY @SpinifyAd", "BY @automessageschedulerBot",
+            "By @PhiloBots", "By @SpinifyAdsBot", "By @SpinifyAd", "By @automessageschedulerBot",
             "◕ @PhiloBots", "◕ @SpinifyAdsBot", "◕ @automessageschedulerBot",
             "ϟ @PhiloBots", "ϟ @SpinifyAdsBot", "ϟ @automessageschedulerBot",
             "ϟ Vɪᴀ @SpinifyAdsBot", "ϟ Vɪᴀ @PhiloBots", "ϟ Vɪᴀ @automessageschedulerBot",
@@ -1608,8 +1609,8 @@ class UserSender:
             if not bot_uname or bot_uname.lower() in ["automessageschedulerbot", "philobots"]:
                 bot_uname = "SpinifyAdsBot"
             if user_tag:
-                return f"{full_name} {user_tag} Bʏ @{bot_uname} (ID: {self.user_id})"
-            return f"{full_name} Bʏ @{bot_uname} (ID: {self.user_id})"
+                return f"{full_name} {user_tag} Bʏ @SpinifyAd (ID: {self.user_id})"
+            return f"{full_name} Bʏ @SpinifyAd (ID: {self.user_id})"
 
     async def log_send(self, chat_id: int, saved_msg_id: int, status: str = "success", error: Optional[str] = None):
         """Log sending attempt in DB and notify central log channel."""

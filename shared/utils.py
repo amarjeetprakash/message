@@ -97,7 +97,7 @@ def build_connection_success_text(phone: str, plan: dict) -> str:
 📱 `{phone}` is now linked to your account.
 
 ⚪ *Plan:* Free User (Free Mode Active)
-⚠️ *Note:* Running in Free Mode requires keeping `Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAdsBot • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots` in your bio, keeping assigned promo profile photo (PFP), remaining joined to @SpinifyAdsBot and @SpinifySupport, and uses a fixed 20-minute interval.
+⚠️ *Note:* Running in Free Mode requires keeping `Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots` in your bio, keeping assigned promo profile photo (PFP), remaining joined to @SpinifyAdsBot and @SpinifySupport, and uses a fixed 20-minute interval.
 
 🚀 Open the dashboard to configure target groups!
 """

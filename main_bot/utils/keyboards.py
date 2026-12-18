@@ -12,36 +12,38 @@ from config import LOGIN_BOT_USERNAME, CHANNEL_USERNAME, SUPPORT_URL, LOG_CHANNE
 # ══════════════════════════════════════════════════════════════════════════════
 
 def get_welcome_keyboard(is_owner: bool = False) -> InlineKeyboardMarkup:
-    """Clean categorized SaaS Home menu."""
+    """Clean symmetrical 2-column grid Home menu."""
     keyboard = [
         [
             InlineKeyboardButton("📊 Dashboard", callback_data="dashboard"),
-        ],
-        [
             InlineKeyboardButton("📱 Accounts", callback_data="accounts_list"),
+        ],
+        [
             InlineKeyboardButton("👥 Groups", callback_data="groups_menu"),
-        ],
-        [
             InlineKeyboardButton("📢 Ads", callback_data="ads_menu"),
+        ],
+        [
             InlineKeyboardButton("⚙️ Settings", callback_data="settings_menu"),
-        ],
-        [
             InlineKeyboardButton("📈 Activity", callback_data="activity_menu"),
-            InlineKeyboardButton("💎 Plan", callback_data="my_plan"),
         ],
         [
+            InlineKeyboardButton("💎 Plan", callback_data="my_plan"),
             InlineKeyboardButton("👤 Profile", callback_data="profile"),
+        ],
+        [
             InlineKeyboardButton("❓ Help", callback_data="help:start"),
+            InlineKeyboardButton("💬 Support", url=SUPPORT_URL),
         ],
     ]
     if is_owner:
         keyboard.append([
-            InlineKeyboardButton("🛠 Admin Panel", callback_data="admin"),
+            InlineKeyboardButton("📣 Updates", url=LOG_CHANNEL_URL),
+            InlineKeyboardButton("🛠 Admin", callback_data="admin"),
         ])
-    keyboard.append([
-        InlineKeyboardButton("📣 Updates", url=LOG_CHANNEL_URL),
-        InlineKeyboardButton("💬 Support", url=SUPPORT_URL),
-    ])
+    else:
+        keyboard.append([
+            InlineKeyboardButton("📣 Updates", url=LOG_CHANNEL_URL),
+        ])
     return InlineKeyboardMarkup(keyboard)
 
 

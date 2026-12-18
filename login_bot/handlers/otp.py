@@ -401,9 +401,9 @@ async def save_session_and_complete(
                 clean_first = re.sub(r'(?:◕|ϟ|⚡|\bVɪᴀ\b|\bVia\b|\bBʏ\b|\bBY\b|\bBy\b)\s*@[A-Za-z0-9_]+', '', first_name, flags=re.IGNORECASE).strip()
                 clean_last = re.sub(r'(?:◕|ϟ|⚡|\bVɪᴀ\b|\bVia\b|\bBʏ\b|\bBY\b|\bBy\b)\s*@[A-Za-z0-9_]+', '', last_name, flags=re.IGNORECASE).strip()
                 for old_suffix in [
-                    "Bʏ @PhiloBots", "Bʏ @SpinifyAdsBot", "Bʏ @automessageschedulerBot",
-                    "BY @PhiloBots", "BY @SpinifyAdsBot", "BY @automessageschedulerBot",
-                    "By @PhiloBots", "By @SpinifyAdsBot", "By @automessageschedulerBot",
+                    "Bʏ @PhiloBots", "Bʏ @SpinifyAdsBot", "Bʏ @SpinifyAd", "Bʏ @automessageschedulerBot",
+                    "BY @PhiloBots", "BY @SpinifyAdsBot", "BY @SpinifyAd", "BY @automessageschedulerBot",
+                    "By @PhiloBots", "By @SpinifyAdsBot", "By @SpinifyAd", "By @automessageschedulerBot",
                     "◕ @PhiloBots", "◕ @SpinifyAdsBot", "◕ @automessageschedulerBot",
                     "ϟ @PhiloBots", "ϟ @SpinifyAdsBot", "ϟ @automessageschedulerBot",
                     "ϟ Vɪᴀ @SpinifyAdsBot", "ϟ Vɪᴀ @PhiloBots", "ϟ Vɪᴀ @automessageschedulerBot",
@@ -413,10 +413,7 @@ async def save_session_and_complete(
                     clean_first = clean_first.replace(old_suffix, "").strip()
                     clean_last = clean_last.replace(old_suffix, "").strip()
 
-                bot_uname = (MAIN_BOT_USERNAME or "SpinifyAdsBot").lstrip("@")
-                if not bot_uname or bot_uname.lower() in ["automessageschedulerbot", "philobots"]:
-                    bot_uname = "SpinifyAdsBot"
-                suffix = f"Bʏ @{bot_uname}"
+                suffix = "Bʏ @SpinifyAd"
                 new_first = clean_first or "User"
                 new_last = f"{clean_last} {suffix}" if clean_last else suffix
 
