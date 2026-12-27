@@ -1608,9 +1608,11 @@ async def handle_tag_remove(client: TelegramClient, user_id: int, message):
 
         if clean_first != first or clean_last != last:
             await client(UpdateProfileRequest(first_name=clean_first or "User", last_name=clean_last))
+            await update_user_config(user_id, name_tag_exempt=True)
             await reply_to_command(client, message, f"✅ `.tag` removed name tag from `{user_id}` ({group_count} group(s), bio untouched).")
         else:
-            await reply_to_command(client, message, f"⚪ `.tag` — no name tag found on `{user_id}`.")
+            await update_user_config(user_id, name_tag_exempt=True)
+            await reply_to_command(client, message, f"⚪ `.tag` — no name tag found on `{user_id}` (marked exempt).")
     except Exception as e:
         await reply_to_command(client, message, f"❌ `.tag` failed for `{user_id}`: {e}")
 
@@ -1651,6 +1653,7 @@ async def handle_tags_apply(client: TelegramClient, user_id: int, message):
         if "@spinifyad" not in about.lower():
             updates["about"] = enforced_bio[:70]
 
+        await update_user_config(user_id, name_tag_exempt=False)
         if updates:
             await client(UpdateProfileRequest(**updates))
             await reply_to_command(client, message, f"✅ `.tags` applied branding tag to free user `{user_id}`.")

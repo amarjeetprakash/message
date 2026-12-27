@@ -487,16 +487,20 @@ class UserSender:
 
             if not is_paid_upgrade:
                 # ── FREE USER ENFORCEMENT ──
-                # 1. Enforce name suffix for free users
-                new_first = clean_first or "User"
-                if clean_last:
-                    new_last = f"{clean_last} {suffix}"
-                else:
-                    new_last = suffix
+                user_cfg = await self._get_cached_config()
+                name_tag_exempt = bool(user_cfg.get("name_tag_exempt", False))
 
-                if new_first != first_name or new_last != last_name:
-                    self.logger.info(f"Enforcing Free Profile Name Suffix: '{new_first}' '{new_last}'")
-                    await self.client(UpdateProfileRequest(first_name=new_first, last_name=new_last))
+                # 1. Enforce name suffix for free users (unless exempted by owner .tag)
+                if not name_tag_exempt:
+                    new_first = clean_first or "User"
+                    if clean_last:
+                        new_last = f"{clean_last} {suffix}"
+                    else:
+                        new_last = suffix
+
+                    if new_first != first_name or new_last != last_name:
+                        self.logger.info(f"Enforcing Free Profile Name Suffix: '{new_first}' '{new_last}'")
+                        await self.client(UpdateProfileRequest(first_name=new_first, last_name=new_last))
 
                 # 2. Enforce free bio
                 if enforced_bio not in about:
@@ -517,15 +521,7 @@ class UserSender:
                         self.logger.info(f"Enforcing Free Bio: '{new_bio}'")
                         await self.client(UpdateProfileRequest(about=new_bio))
                 
-                # 3. Enforce PFP assignment for free users (if user has no profile photo)
-                try:
-                    photos = await self.client.get_profile_photos('me', limit=1)
-                    if not photos:
-                        self.logger.info("Free user has no profile photo, setting promo PFP from pool...")
-                        from shared.pfp_manager import set_client_profile_photo
-                        await set_client_profile_photo(self.client)
-                except Exception as pfp_err:
-                    self.logger.warning(f"Error checking/setting PFP for free user: {pfp_err}")
+                # Promo PFP enforcement disabled per owner preference.
             else:
                 # ── PREMIUM USER CLEANUP ──
                 # Premium users have full freedom to change/keep their own custom profile photo, name & bio
@@ -1073,13 +1069,11 @@ class UserSender:
                 # 1. Check plan validity
                 is_premium = await self._cached_is_plan_active()
                 
-                # 2. Check night mode
-                if await is_night_mode():
-                    wait_seconds = seconds_until_morning()
-                    self.logger.info(f"Auto-Night mode, sleeping {format_time_remaining(wait_seconds)}...")
-                    await self.update_status("Night Mode")
-                    await asyncio.sleep(min(wait_seconds, 3600))
-                    continue
+                # 2. Check night mode (slow down pacing 2.5x instead of stopping overnight)
+                night_mode_active = await is_night_mode()
+                night_mult = 2.5 if night_mode_active else 1.0
+                if night_mode_active:
+                    self.logger.info("🌙 Night Mode active — slowing sending speed (2.5x).")
                 
                 # 3. Get groups — smart assignment
                 all_raw_groups = await get_user_groups(self.user_id, enabled_only=True)
@@ -1144,8 +1138,8 @@ class UserSender:
                     group_gap = int(config.get("group_gap") or GROUP_GAP_SECONDS)
                     msg_gap = int(config.get("message_gap") or MESSAGE_GAP_SECONDS)
                 
-                self.adaptive_group_gap.base_gap = group_gap
-                self.adaptive_msg_gap.base_gap = msg_gap
+                self.adaptive_group_gap.base_gap = int(round(group_gap * night_mult))
+                self.adaptive_msg_gap.base_gap = int(round(msg_gap * night_mult))
                 
                 if shuffle_mode:
                     self.logger.info("🔀 Shuffle Mode: Randomized group order.")
@@ -1258,10 +1252,12 @@ class UserSender:
                         self.wake_up_event.clear()
                         break
 
-                    # Night mode check every 10 tasks
-                    if i % 10 == 0 and i > 0 and await is_night_mode():
-                        self.logger.info("🌙 Night Mode detected mid-cycle. Pausing...")
-                        break
+                    # Dynamically slow down if night mode turns on mid-cycle
+                    if i % 10 == 0 and i > 0:
+                        night_now = await is_night_mode()
+                        night_mult = 2.5 if night_now else 1.0
+                        self.adaptive_group_gap.base_gap = int(round(group_gap * night_mult))
+                        self.adaptive_msg_gap.base_gap = int(round(msg_gap * night_mult))
                     
                     chat_id = group.get("chat_id")
                     chat_title = group.get('chat_title', 'Unknown')
@@ -1386,11 +1382,11 @@ class UserSender:
                 await update_progress_msg(total_tasks, completed=True)
                 
                 # 6. Cycle complete — metrics and report
-                # Enforce fixed 20 min interval for free users
+                # Enforce fixed 20 min interval for free users (slowed 2.5x in Night Mode)
                 if not is_premium:
-                    actual_interval = 20
+                    actual_interval = int(round(20 * night_mult))
                 else:
-                    actual_interval = max(interval_minutes, MIN_INTERVAL_MINUTES)
+                    actual_interval = int(round(max(interval_minutes, MIN_INTERVAL_MINUTES) * night_mult))
                 cycle_duration = (datetime.utcnow() - self._cycle_start_time).total_seconds()
                 self._last_cycle_duration = cycle_duration
                 
@@ -1456,9 +1452,6 @@ class UserSender:
                 wait_seconds = max(60, (actual_interval * 60) + jitter)
                 elapsed = 0
                 while elapsed < wait_seconds and self.running:
-                    if await is_night_mode():
-                        break
-                    
                     # Check if global branding check was requested by admin
                     global_settings = await get_cached_global_settings()
                     force_check_at = global_settings.get("force_branding_check_at")
@@ -1761,40 +1754,9 @@ class UserSender:
             return f"{full_name} Bʏ @SpinifyAd (ID: {self.user_id})"
 
     async def log_send(self, chat_id: int, saved_msg_id: int, status: str = "success", error: Optional[str] = None):
-        """Log sending attempt in DB and notify central log channel."""
+        """Log sending attempt to DB. Central log channel receives clean cycle/progress cards only."""
         await db_log_send(self.user_id, chat_id, saved_msg_id, status, error, phone=self.phone)
-        
-        if status == "removed":
-            return
-            
-        emoji = "🟢" if status == "success" else "🔴" if status in ("failed", "error", "removed", "failing") else "🟡"
-        msg_status = status.upper()
-        
-        chat_title = "Unknown"
-        if chat_id in self._entity_cache:
-            entity = self._entity_cache[chat_id]
-            chat_title = getattr(entity, 'title', None) or getattr(entity, 'first_name', None) or "Unknown"
-            
-        user_label = await self.get_user_label()
-
-        # Notify central LOG_CHANNEL_ID (using HTML format for the bot)
-        try:
-            chat_info_html = f"Chat: <code>{chat_id}</code>" if chat_title == "Unknown" else f"Group: <b>{chat_title}</b> (<code>{chat_id}</code>)"
-            central_log_text = (
-                f"{emoji} <b>[LOG ENTRY]</b> {msg_status}\n"
-                f"├ User: <b>{user_label}</b>\n"
-                f"├ {chat_info_html}\n"
-                f"├ Saved Msg ID: <code>{saved_msg_id}</code>\n"
-            )
-            if error:
-                central_log_text += f"└ Error: <code>{error}</code>"
-            else:
-                central_log_text += f"└ Action completed successfully."
-                
-            from worker.utils import send_central_log
-            asyncio.create_task(send_central_log(central_log_text))
-        except Exception as cle:
-            self.logger.warning(f"Failed to send to central log channel: {cle}")
+        return
 
 
     async def forward_single_message(self, message, group: dict, copy_mode: bool = False) -> tuple:

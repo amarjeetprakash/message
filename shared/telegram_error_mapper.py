@@ -92,10 +92,10 @@ def map_telegram_error(e: Exception) -> dict:
                 "severity": "error",
                 "retryable": False
             }
-        if "TOPIC_CLOSED" in error_str:
+        if "TOPIC_CLOSED" in error_str or "TOPIC_DELETED" in error_str:
             return {
                 "error_code": "TOPIC_CLOSED",
-                "display_message": "Group topic is closed.",
+                "display_message": "Group topic is closed or deleted.",
                 "severity": "warning",
                 "retryable": False
             }
@@ -143,13 +143,6 @@ def map_telegram_error(e: Exception) -> dict:
             return {
                 "error_code": "FORBIDDEN",
                 "display_message": "Action forbidden (muted, banned, or restricted in group).",
-                "severity": "warning",
-                "retryable": False
-            }
-        if "TOPIC_DELETED" in error_str or "TOPIC_CLOSED" in error_str:
-            return {
-                "error_code": "TOPIC_CLOSED",
-                "display_message": "Group topic is closed or deleted.",
                 "severity": "warning",
                 "retryable": False
             }

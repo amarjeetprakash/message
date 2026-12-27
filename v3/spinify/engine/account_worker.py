@@ -288,6 +288,14 @@ class AccountWorker:
                     )
                     continue
 
+                # Temporary group slowmode — skip safely without removing or penalizing the group
+                if mapped["error_code"] == "SLOWMODE_WAIT":
+                    await logs_repo.log_send(
+                        self.user_id, chat_id, ad_msg.id,
+                        status="skipped", error=f"{mapped['error_code']}: {mapped['display_message']}", phone=self.phone,
+                    )
+                    continue
+
                 fail_scope = await groups_repo.mark_group_failing(
                     self.user_id, chat_id, mapped["error_code"], phone=self.phone
                 )
