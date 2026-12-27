@@ -2507,64 +2507,74 @@ async def handle_check(client: TelegramClient, user_id: int, message, text: str,
 
 
 async def handle_clearads(client: TelegramClient, user_id: int, message, sender=None):
-    """Clear all Saved Messages (ads) for this account cleanly in a single pass without loops."""
+    """Clear all Saved Messages (ads) for this account cleanly with accurate deleted count."""
     import asyncio
-    from core.config import OWNER_ID
+    from config import OWNER_ID
     issuer_id = getattr(message, "sender_id", user_id)
-    if issuer_id != user_id and issuer_id != OWNER_ID:
+    if int(issuer_id or 0) != int(user_id or 0) and int(issuer_id or 0) != int(OWNER_ID or 0):
         await reply_to_command(client, message, "❌ Reserved for account owner.", auto_delete=False)
         return
 
-    command_msg_id = message.id
-    
+    # Only skip message.id when .clearads was actually sent inside Saved Messages
+    in_saved = bool(getattr(message, "is_private", False) and getattr(message, "chat_id", None) == user_id)
+    command_msg_id = message.id if in_saved else None
+
     try:
-        # Retrieve up to 1000 messages from Saved Messages in a single pass
         msg_ids_to_delete = []
         async for msg in client.iter_messages('me', limit=1000):
-            if msg.id == command_msg_id:
+            if command_msg_id is not None and msg.id == command_msg_id:
                 continue
             msg_ids_to_delete.append(msg.id)
-            
+
         total_found = len(msg_ids_to_delete)
-        
+        deleted_count = 0
+        failed_count = 0
+
         if total_found > 0:
-            # Delete in chunks of 100 to avoid Telegram request size limits
             chunk_size = 100
             for i in range(0, total_found, chunk_size):
                 chunk = msg_ids_to_delete[i:i+chunk_size]
                 try:
-                    await client.delete_messages('me', chunk)
+                    await client.delete_messages('me', chunk, revoke=True)
+                    deleted_count += len(chunk)
                 except Exception as b_err:
                     logger.warning(f"[User {user_id}] Batch delete failed in clearads: {b_err}, trying fallback")
-                    # Fallback to single-message delete for this chunk
                     for m_id in chunk:
                         try:
-                            await client.delete_messages('me', [m_id])
+                            await client.delete_messages('me', [m_id], revoke=True)
+                            deleted_count += 1
                         except Exception:
-                            pass
-                await asyncio.sleep(0.2)  # Respect rate limits between chunks
+                            failed_count += 1
+                await asyncio.sleep(0.2)
 
-        # Send a single success reply
-        success_text = f"🗑️ **SUCCESS**\n\nAll `{total_found}` message(s) have been cleared from Saved Messages."
-        await reply_to_command(client, message, success_text, auto_delete=True, delete_delay=15)
-
-        # Clean up the original command message immediately
-        try:
-            await message.delete()
-        except Exception:
-            pass
-
-        # Trigger wake up if sender is active to update status
         if sender:
+            if hasattr(sender, "_bad_ad_ids"):
+                sender._bad_ad_ids.clear()
             sender.ads_updated = True
             sender.wake_up_event.set()
 
+        if total_found == 0:
+            await reply_to_command(client, message, "⚪ Saved Messages is already empty.")
+        elif failed_count > 0:
+            await reply_to_command(
+                client, message,
+                f"🗑️ Cleared `{deleted_count}/{total_found}` Saved Message(s) (`{failed_count}` failed).",
+            )
+        else:
+            await reply_to_command(
+                client, message,
+                f"✅ Cleared all `{deleted_count}` Saved Message(s).",
+            )
+
+        if in_saved:
+            try:
+                await message.delete()
+            except Exception:
+                pass
+
     except Exception as e:
         logger.error(f"[User {user_id}] Error in .clearads: {e}")
-        try:
-            await reply_to_command(client, message, f"❌ **Error clearing ads:** {str(e)}", auto_delete=False)
-        except Exception:
-            pass
+        await reply_to_command(client, message, f"❌ Error clearing ads: {str(e)}", auto_delete=False)
 
 
 async def handle_setads(client: TelegramClient, user_id: int, message, sender=None):
@@ -2593,20 +2603,23 @@ async def handle_setads(client: TelegramClient, user_id: int, message, sender=No
             except Exception as del_err:
                 logger.warning(f"[User {user_id}] Failed to clear old ads in handle_setads: {del_err}")
 
+        from shared.utils import to_small_caps
+
         if message.is_reply:
             reply_msg = await message.get_reply_message()
             if not reply_msg:
                 await status_msg.edit("❌ **Error:** Could not fetch replied message.")
                 return
             
-            # Send/copy reply_msg to Saved Messages preserving exact original text & formatting
+            # Send/copy reply_msg to Saved Messages with small-caps formatting
             if reply_msg.text or reply_msg.media:
+                formatted_text = to_small_caps(reply_msg.text) if reply_msg.text else None
                 try:
                     saved_msg = await client.send_message(
                         'me',
-                        message=reply_msg.text or None,
+                        message=formatted_text,
                         file=reply_msg.media,
-                        formatting_entities=reply_msg.entities if reply_msg.text else None
+                        formatting_entities=reply_msg.entities if (reply_msg.text and not formatted_text) else None
                     )
                 except Exception:
                     saved_msg = await client.forward_messages('me', reply_msg)
@@ -2622,9 +2635,10 @@ async def handle_setads(client: TelegramClient, user_id: int, message, sender=No
                 await status_msg.edit("❌ **Usage:** `.setads <ad message>` or reply to a message with `.setads`.")
                 return
                 
+            formatted_cmd_text = to_small_caps(cmd_text) if cmd_text else None
             saved_msg = await client.send_message(
                 'me',
-                message=cmd_text or None,
+                message=formatted_cmd_text,
                 file=message.media
             )
             
@@ -2951,62 +2965,66 @@ async def handle_join(client: TelegramClient, user_id: int, message, text: str):
 
 
 async def handle_show(client: TelegramClient, user_id: int, message):
-    """Show how many messages are in Saved Messages and a preview of active ads."""
-    from core.config import OWNER_ID
+    """Show the real Saved Messages currently stored on this account."""
+    from config import OWNER_ID
     issuer_id = getattr(message, "sender_id", user_id)
-    if issuer_id != user_id and issuer_id != OWNER_ID:
+    if int(issuer_id or 0) != int(user_id or 0) and int(issuer_id or 0) != int(OWNER_ID or 0):
         await reply_to_command(client, message, "❌ Reserved for account owner.")
         return
 
-    status_msg = await reply_to_command(client, message, "⏳ Fetching Saved Messages details...", auto_delete=False)
+    status_msg = await reply_to_command(client, message, "⏳ Fetching real Saved Messages...", auto_delete=False)
     try:
         raw_count = 0
+        filtered_count = 0
         ads = []
-        
+
         from shared.utils import is_system_or_command_message
         async for msg in client.iter_messages('me', limit=1000):
             raw_count += 1
-            # Filter like get_all_saved_messages
             if is_system_or_command_message(msg):
+                filtered_count += 1
                 continue
             ads.append(msg)
-            
-        # Reverse to show chronological order
+
         ads.reverse()
-        
-        response_text = f"📊 **Saved Messages Summary**\n\n"
-        response_text += f"▪ Total Raw Messages: `{raw_count}`\n"
-        response_text += f"▪ Active Ad Messages: `{len(ads)}`\n\n"
-        
+
+        lines = [f"📊 Saved Messages ({len(ads)} active / {raw_count} total)"]
+        if filtered_count > 0:
+            lines.append(f"• Skipped (cmds/empty/service): {filtered_count}")
+
         if not ads:
-            response_text += "⚠️ **No active ads configured.** Add some messages to Saved Messages to start forwarding."
+            lines.append("⚪ No active Saved Messages found.")
         else:
-            response_text += "📢 **Active Ads Preview:**\n"
-            # Show up to 5 previews to avoid hitting Telegram message length limits
             for idx, ad in enumerate(ads[:5], start=1):
-                preview_text = ""
-                if ad.text:
-                    clean_text = ad.text.strip()
-                    # Truncate preview to 100 characters
-                    preview_text = clean_text[:100] + ("..." if len(clean_text) > 100 else "")
+                raw_txt = (ad.text or "").strip().replace("`", "'")
+                if raw_txt:
+                    preview = raw_txt[:100].replace("\n", " ") + ("..." if len(raw_txt) > 100 else "")
                 else:
-                    preview_text = "*(No text)*"
-                    
-                media_type = "None"
-                if ad.media:
-                    media_type = type(ad.media).__name__.replace("MessageMedia", "")
-                    
-                response_text += f"\n{idx}️⃣ **Ad ID:** `{ad.id}` | 📁 **Media:** `{media_type}`\n"
-                response_text += f"📝 **Preview:** `{preview_text}`\n"
-                
+                    preview = "(Media only)"
+                media_type = type(ad.media).__name__.replace("MessageMedia", "") if ad.media else "Text"
+                lines.append(f"{idx}. [#{ad.id} | {media_type}] {preview}")
             if len(ads) > 5:
-                response_text += f"\n*...and {len(ads) - 5} more ads.*"
-                
-        await status_msg.edit(response_text)
-        
+                lines.append(f"...+{len(ads) - 5} more message(s)")
+
+        response_text = "\n".join(lines)
+        if status_msg is not None:
+            try:
+                await status_msg.edit(response_text)
+            except Exception:
+                await reply_to_command(client, message, response_text)
+        else:
+            await reply_to_command(client, message, response_text)
+
     except Exception as e:
         logger.error(f"[User {user_id}] Error in .show: {e}")
-        await status_msg.edit(f"❌ **Error displaying Saved Messages:** {str(e)}")
+        err_text = f"❌ Error displaying Saved Messages: {str(e)}"
+        if status_msg is not None:
+            try:
+                await status_msg.edit(err_text)
+                return
+            except Exception:
+                pass
+        await reply_to_command(client, message, err_text)
 
 
 async def handle_setpfp(client: TelegramClient, user_id: int, message):

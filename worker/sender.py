@@ -1961,9 +1961,10 @@ class UserSender:
                 self._last_send_outcome = "skipped"
                 return (False, False, 0)
 
-            # Get daily sequence number for ad — preserve user's EXACT original ad text
+            # Get daily sequence number for ad (small-caps formatting preserved)
             seq_num = await get_next_ad_sequence_number(self.user_id, self.phone)
-            orig_text = message.text or ""
+            from shared.utils import to_small_caps
+            orig_text = to_small_caps(message.text or "")
             ad_text = (orig_text + f"\n\nID = #{seq_num}") if orig_text else f"ID = #{seq_num}"
 
             # Only reuse original formatting_entities if UTF-16 length matches after transformation
