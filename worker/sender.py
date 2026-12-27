@@ -94,11 +94,11 @@ class _CaptureMessageProxy:
 async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     """
     When OWNER_ID types a .dot command in a group, execute it across ALL connected
-    accounts exactly once and ALWAYS reply back with a single per-account summary.
-    Falls back to DMing OWNER_ID via Main Bot if the group reply fails.
+    accounts exactly once and send a single formatted summary card to LOG_CHANNEL_ID
+    (never replying in the group or via bot DM).
     """
     import html as _html
-    from worker.utils import mask_phone, send_direct_user_message
+    from worker.utils import mask_phone, send_central_log, build_command_summary_log
 
     chat_id = getattr(event_message, "chat_id", None)
     msg_id = getattr(event_message, "id", None)
@@ -116,6 +116,11 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
 
     ok_cnt, skip_cnt, fail_cnt = 0, 0, 0
     lines = []
+
+    def _clean_detail(raw: str) -> str:
+        cleaned = re.sub(r"[`*_]+", "", (raw or "").replace("\n", " ")).strip()
+        cleaned = re.sub(r"^[✅⚪❌🟢🟡🔴]\s*", "", cleaned).strip()
+        return cleaned[:85] or "Executed"
 
     for target in targets:
         if not target or not getattr(target, "client", None):
@@ -137,47 +142,39 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
             )
             if not handled:
                 skip_cnt += 1
-                lines.append(f"⚪ <code>{_html.escape(label)}</code> — ignored/unknown cmd")
+                lines.append(f"⚪ <code>{_html.escape(label)}</code> — ignored / unknown cmd")
                 continue
 
-            out = proxy.replies[-1].replace("\n", " ")[:90] if proxy.replies else "Executed"
-            low = out.lower()
-            if out.startswith("❌") or "failed" in low or "error:" in low:
+            raw_out = proxy.replies[-1] if proxy.replies else "Executed"
+            low = raw_out.lower()
+            if raw_out.startswith("❌") or "failed" in low or "error:" in low:
+                icon = "❌"
                 fail_cnt += 1
-            elif out.startswith("⚪") or "skipped" in low or "already" in low:
+            elif raw_out.startswith("⚪") or "skipped" in low or "already" in low or "no name tag" in low:
+                icon = "⚪"
                 skip_cnt += 1
             else:
+                icon = "✅"
                 ok_cnt += 1
-            lines.append(f"<code>{_html.escape(label)}</code> — {_html.escape(out)}")
+            lines.append(f"{icon} <code>{_html.escape(label)}</code> — {_html.escape(_clean_detail(raw_out))}")
         except Exception as exc:
             fail_cnt += 1
             lines.append(f"❌ <code>{_html.escape(label)}</code> — {_html.escape(str(exc)[:70])}")
             logger.warning(f"Broadcast dot-cmd failed on {label}: {exc}")
 
-    shown = "\n".join(lines[:15])
-    if len(lines) > 15:
-        shown += f"\n<i>...+{len(lines) - 15} more account(s)</i>"
-
-    summary = (
-        f"<b>⚡ {_html.escape(cmd_name)} — ALL ACCOUNTS SUMMARY</b>\n"
-        f"<blockquote>"
-        f"<b>Total</b> <code>{ok_cnt + skip_cnt + fail_cnt}</code>  ·  "
-        f"<b>OK</b> <code>{ok_cnt}</code>  ·  "
-        f"<b>Skip</b> <code>{skip_cnt}</code>  ·  "
-        f"<b>Fail</b> <code>{fail_cnt}</code>"
-        f"</blockquote>\n"
-        + (shown if shown else "<i>No connected accounts found.</i>")
+    summary = build_command_summary_log(
+        cmd_name=cmd_name,
+        chat_id=chat_id,
+        ok_cnt=ok_cnt,
+        skip_cnt=skip_cnt,
+        fail_cnt=fail_cnt,
+        lines=lines,
     )
 
     try:
-        await event_message.reply(summary, parse_mode="html")
-    except Exception as reply_err:
-        logger.warning(f"Group reply failed ({reply_err}) — sending summary DM to OWNER_ID")
-        try:
-            if OWNER_ID:
-                await send_direct_user_message(OWNER_ID, summary)
-        except Exception as dm_err:
-            logger.error(f"Owner DM fallback also failed: {dm_err}")
+        await send_central_log(summary)
+    except Exception as log_err:
+        logger.error(f"Failed to send command summary to log channel: {log_err}")
 
     return ok_cnt + skip_cnt + fail_cnt
 

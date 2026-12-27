@@ -296,6 +296,44 @@ def build_session_start_log(user_label: str, group_count: int, plan_status: str)
     )
 
 
+def build_command_summary_log(
+    cmd_name: str,
+    chat_id,
+    ok_cnt: int,
+    skip_cnt: int,
+    fail_cnt: int,
+    lines: list,
+) -> str:
+    """Modern executive HTML card for owner broadcast .dot command summary (log channel)."""
+    time_str = datetime.now(IST).strftime("%d %b %Y · %I:%M %p IST")
+    total = ok_cnt + skip_cnt + fail_cnt
+    badge = "🟢 ALL OK" if (fail_cnt == 0 and total > 0) else ("🟡 PARTIAL" if ok_cnt > 0 else "🔴 FAILED")
+    if total == 0:
+        badge = "⚪ EMPTY"
+
+    card = (
+        f"⚡ <b>OWNER COMMAND LOG</b>  ·  <code>{_esc(badge)}</code>\n"
+        f"<blockquote>"
+        f"<b>Command</b>  <code>{_esc(cmd_name)}</code>\n"
+        f"<b>Source</b>   <code>{_esc(chat_id)}</code>\n"
+        f"<b>Total</b>    <code>{total}</code>  ·  "
+        f"<b>OK</b> <code>{ok_cnt}</code>  ·  "
+        f"<b>Skip</b> <code>{skip_cnt}</code>  ·  "
+        f"<b>Fail</b> <code>{fail_cnt}</code>"
+        f"</blockquote>"
+    )
+
+    if lines:
+        preview = "\n".join(lines[:25])
+        more = f"\n<i>...+{len(lines) - 25} more account(s)</i>" if len(lines) > 25 else ""
+        card += f"\n\n<b>📋 Account Breakdown</b>\n<blockquote>{preview}{more}</blockquote>"
+    else:
+        card += "\n\n<i>No connected accounts found.</i>"
+
+    card += f"\n\n<i>Spinify Ads · {time_str}</i>"
+    return card
+
+
 async def send_central_log_return_id(text: str) -> Optional[int]:
     """Send an update log to the central LOG_CHANNEL_ID and return its message_id."""
     from config import LOG_CHANNEL_ID
