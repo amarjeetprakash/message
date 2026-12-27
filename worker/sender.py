@@ -1297,8 +1297,8 @@ class UserSender:
                 async def update_progress_msg(index: int, current_chat_title: Optional[str] = None, completed: bool = False):
                     nonlocal last_progress_edit_time
                     now_time = time.time()
-                    # Throttle edits to at least 2 seconds, except for critical updates (first, last, completed)
-                    if not completed and index > 0 and index < total_tasks and now_time - last_progress_edit_time < 2.0:
+                    # Throttle edits to 15s to avoid Bot API 429 limits (always emit first/last/completed)
+                    if not completed and index > 0 and index < total_tasks and now_time - last_progress_edit_time < 15.0:
                         return
                     
                     report_text = build_progress_bar_report(
@@ -1318,6 +1318,9 @@ class UserSender:
                         await edit_central_log(progress_msg_central_id, report_text)
                             
                     last_progress_edit_time = now_time
+
+                from db.database import get_database as _get_cycle_db
+                _cycle_db = _get_cycle_db()
 
                 # 5. Process tasks with adaptive delays
                 for i, (msg, group) in enumerate(tasks):
@@ -1339,10 +1342,11 @@ class UserSender:
                     chat_id = group.get("chat_id")
                     chat_title = group.get('chat_title', 'Unknown')
                     
-                    # V6: Real-time pause/remove check
-                    from db.database import get_database
-                    _db = get_database()
-                    _curr_group = await _db.groups.find_one({"user_id": self.user_id, "chat_id": chat_id})
+                    # V6: Lightweight real-time pause/remove check (projection only)
+                    _curr_group = await _cycle_db.groups.find_one(
+                        {"user_id": self.user_id, "chat_id": chat_id},
+                        {"enabled": 1},
+                    )
                     if not _curr_group or not _curr_group.get("enabled", True):
                         self.logger.info(f"⏭️ Group {chat_title} paused/removed during cycle. Skipping.")
                         skipped_count += 1
@@ -1376,9 +1380,8 @@ class UserSender:
                         if elapsed < target_gap:
                             sleep_time = target_gap - elapsed
                             sleep_start = datetime.utcnow()
+                            await self.update_status(f"{gap_type} ({int(sleep_time)}s)")
                             while (datetime.utcnow() - sleep_start).total_seconds() < sleep_time and self.running:
-                                rem_s = int(sleep_time - (datetime.utcnow() - sleep_start).total_seconds())
-                                await self.update_status(f"{gap_type} ({rem_s}s)")
                                 chunk = min(10.0, max(0.5, sleep_time - (datetime.utcnow() - sleep_start).total_seconds()))
                                 try:
                                     self.wake_up_event.clear()
@@ -1424,9 +1427,14 @@ class UserSender:
                             await self.update_status(f"Coffee Break ({rest_s}s)")
                             await asyncio.sleep(rest_s)
                     else:
-                        failed_groups.append(chat_title)
-                        failed_count += 1
-                        health_failed += 1
+                        outcome = getattr(self, "_last_send_outcome", "error")
+                        if outcome in ("group_removed", "skipped"):
+                            # Cleaning dead/muted groups or skipping slowmode/bad ads is NOT an account failure
+                            skipped_count += 1
+                        else:
+                            failed_groups.append(chat_title)
+                            failed_count += 1
+                            health_failed += 1
                     
                     # Check account health and take a break if weak mid-cycle
                     is_weak, reason = await self.check_account_health(health_success, health_failed)
@@ -1843,11 +1851,13 @@ class UserSender:
         """
         chat_id = group.get("chat_id")
         chat_title = group.get("chat_title", "Unknown")
+        self._last_send_outcome = "error"
         
         try:
             # ── STEP 1: Pre-validate entity (PREVENTS most errors) ──────────
             entity = await self._resolve_entity(chat_id, chat_title, message.id)
             if not entity:
+                self._last_send_outcome = "group_removed"
                 return (False, False, 0)
             
             # ── V6 Stealth: Read History Simulation ──────────────────────
@@ -1893,10 +1903,12 @@ class UserSender:
             from shared.utils import is_system_or_command_message
             if is_system_or_command_message(message):
                 self.logger.warning(f"Safeguard triggered: prevented system/status message {getattr(message, 'id', '')} from being forwarded to {chat_title}")
+                self._last_send_outcome = "skipped"
                 return (False, False, 0)
 
             if not message.text and not message.media:
                 self.logger.warning("Skipping empty message")
+                self._last_send_outcome = "skipped"
                 return (False, False, 0)
 
             # Get daily sequence number for ad
@@ -1958,6 +1970,7 @@ class UserSender:
             ))
             
             # Clear failing status on success
+            self._last_send_outcome = "sent"
             asyncio.create_task(clear_group_fail(self.user_id, chat_id))
             return (True, False, 0)
             
@@ -2034,12 +2047,14 @@ class UserSender:
                 "PAID_MESSAGE_REQUIRED",
             ):
                 self.logger.warning(f"🗑 Auto-removing group {chat_title}: {disp_msg} ({err_code})")
+                self._last_send_outcome = "group_removed"
                 asyncio.create_task(remove_group(self.user_id, chat_id))
                 asyncio.create_task(self.log_send(chat_id, message.id, "removed", f"{err_code}: {disp_msg}"))
                 return (False, False, 0)
 
             elif err_code in ["MESSAGE_DELETED", "EMPTY_MESSAGE"]:
                 self.logger.warning(f"🧹 Skipping broken/empty ad #{message.id} ({err_code})")
+                self._last_send_outcome = "skipped"
                 if not hasattr(self, "_bad_ad_ids"):
                     self._bad_ad_ids = set()
                 self._bad_ad_ids.add(message.id)
@@ -2067,12 +2082,14 @@ class UserSender:
                         self.adaptive_group_gap.on_success()
                         self.adaptive_msg_gap.on_success()
                         self.error_streak = 0
+                        self._last_send_outcome = "sent"
                         asyncio.create_task(self.log_send(chat_id=chat_id, saved_msg_id=message.id, status="success"))
                         asyncio.create_task(clear_group_fail(self.user_id, chat_id))
                         return (True, False, 0)
                     except Exception:
                         pass
                 self.logger.warning(f"⏳ Slow mode in {chat_title} — skipping without penalty")
+                self._last_send_outcome = "skipped"
                 asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
                 return (False, False, 0)
 

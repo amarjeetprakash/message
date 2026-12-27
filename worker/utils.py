@@ -10,29 +10,54 @@ from config import TIMEZONE, NIGHT_MODE_START_HOUR, NIGHT_MODE_END_HOUR
 
 IST = pytz.timezone(TIMEZONE)
 
+_night_mode_cache = {"value": False, "expires_at": 0.0}
+_log_bot_cache: dict = {}
+
+
+async def _get_log_bot(token: str):
+    """Reuse one initialized Bot/HTTPX client per event loop instead of reconnecting on every log call."""
+    import asyncio
+    from shared.bot_init import create_base_bot
+    loop = asyncio.get_running_loop()
+    key = (id(loop), token)
+    bot = _log_bot_cache.get(key)
+    if bot is None:
+        bot = create_base_bot(token=token)
+        await bot.initialize()
+        _log_bot_cache[key] = bot
+    return bot
+
 
 async def is_night_mode() -> bool:
     """
-    Check if current time is within night mode hours.
+    Check if current time is within night mode hours (cached 60s).
     Night mode: 00:00 - 06:00 IST
     Overrides based on global settings:
     - force=on: always true
     - force=off: always false
     - force=auto: time-based
     """
+    import time as _t
+    now_mono = _t.monotonic()
+    if now_mono < _night_mode_cache["expires_at"]:
+        return _night_mode_cache["value"]
+
     from db.models import get_global_settings
     settings = await get_global_settings()
     force = settings.get("night_mode_force", "auto")
     
     if force == "on":
-        return True
-    if force == "off":
-        return False
-        
-    now_ist = datetime.now(IST)
-    current_hour = now_ist.hour
-    
-    return NIGHT_MODE_START_HOUR <= current_hour < NIGHT_MODE_END_HOUR
+        result = True
+    elif force == "off":
+        result = False
+    else:
+        now_ist = datetime.now(IST)
+        current_hour = now_ist.hour
+        result = NIGHT_MODE_START_HOUR <= current_hour < NIGHT_MODE_END_HOUR
+
+    _night_mode_cache["value"] = result
+    _night_mode_cache["expires_at"] = now_mono + 60.0
+    return result
 
 
 def seconds_until_morning() -> int:
@@ -135,13 +160,13 @@ async def send_central_log(text: str, dedupe_key: Optional[str] = None, cooldown
         if len(text) > 4096:
             text = text[:4090] + "\n..."
 
-        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-            await bot.send_message(
-                chat_id=LOG_CHANNEL_ID,
-                text=text,
-                parse_mode="HTML",
-                disable_web_page_preview=True,
-            )
+        bot = await _get_log_bot(MAIN_BOT_TOKEN)
+        await bot.send_message(
+            chat_id=LOG_CHANNEL_ID,
+            text=text,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
     except Exception as e:
         _logger = logging.getLogger(__name__)
         error_str = str(e)
@@ -149,9 +174,8 @@ async def send_central_log(text: str, dedupe_key: Optional[str] = None, cooldown
         if "parse" in error_str.lower() or "can't" in error_str.lower():
             try:
                 from config import MAIN_BOT_TOKEN
-                from shared.bot_init import create_base_bot
-                async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-                    await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text)
+                bot = await _get_log_bot(MAIN_BOT_TOKEN)
+                await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text)
             except Exception as retry_e:
                 _logger.error(f"Retry without parse_mode also failed: {retry_e}")
 
@@ -162,9 +186,8 @@ async def send_direct_user_message(user_id: int, text: str):
     if not MAIN_BOT_TOKEN:
         logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send direct message")
         return
-    from shared.bot_init import create_base_bot
-    async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-        await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
+    bot = await _get_log_bot(MAIN_BOT_TOKEN)
+    await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
 
 
 def mask_phone(phone: str) -> str:
@@ -346,12 +369,11 @@ async def send_central_log_return_id(text: str) -> Optional[int]:
         if not MAIN_BOT_TOKEN:
             logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send to log channel")
             return None
-        from shared.bot_init import create_base_bot
         if len(text) > 4096:
             text = text[:4090] + "\n..."
-        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-            msg = await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
-            return msg.message_id
+        bot = await _get_log_bot(MAIN_BOT_TOKEN)
+        msg = await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
+        return msg.message_id
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to send log with ID: {e}")
         return None
@@ -365,9 +387,8 @@ async def delete_central_log_after(message_id: Optional[int], delay_seconds: int
         return
     await asyncio.sleep(max(0, delay_seconds))
     try:
-        from shared.bot_init import create_base_bot
-        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-            await bot.delete_message(chat_id=LOG_CHANNEL_ID, message_id=message_id)
+        bot = await _get_log_bot(MAIN_BOT_TOKEN)
+        await bot.delete_message(chat_id=LOG_CHANNEL_ID, message_id=message_id)
     except Exception as e:
         logging.getLogger(__name__).debug(f"Failed to auto-delete central log {message_id}: {e}")
 
@@ -383,12 +404,11 @@ async def edit_central_log(message_id: int, text: str) -> bool:
         if not MAIN_BOT_TOKEN:
             logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send to log channel")
             return False
-        from shared.bot_init import create_base_bot
         if len(text) > 4096:
             text = text[:4090] + "\n..."
-        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-            await bot.edit_message_text(chat_id=LOG_CHANNEL_ID, message_id=message_id, text=text, parse_mode="HTML")
-            return True
+        bot = await _get_log_bot(MAIN_BOT_TOKEN)
+        await bot.edit_message_text(chat_id=LOG_CHANNEL_ID, message_id=message_id, text=text, parse_mode="HTML")
+        return True
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to edit central log {message_id}: {e}")
         return False
