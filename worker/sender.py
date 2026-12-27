@@ -63,20 +63,29 @@ _group_cmd_dedupe = set()  # {(chat_id, message_id)} — prevents duplicate fan-
 from worker.commands import process_command  # Owner-only .dot commands
 
 
-class _SilentMessageProxy:
-    """Forwards command attributes while suppressing duplicate replies on secondary accounts."""
+class _CaptureMessageProxy:
+    """
+    Captures each account's command reply without spamming the group.
+    Returns self from reply()/edit() so chained calls never crash with NoneType errors.
+    """
 
     def __init__(self, msg):
         self._msg = msg
+        self.replies = []
 
     def __getattr__(self, name):
         return getattr(self._msg, name)
 
-    async def reply(self, *args, **kwargs):
-        return None
+    async def reply(self, text="", *args, **kwargs):
+        self.replies.append(str(text).strip())
+        return self
 
-    async def edit(self, *args, **kwargs):
-        return None
+    async def edit(self, text="", *args, **kwargs):
+        if self.replies:
+            self.replies[-1] = str(text).strip()
+        else:
+            self.replies.append(str(text).strip())
+        return self
 
     async def delete(self, *args, **kwargs):
         return None
@@ -85,8 +94,12 @@ class _SilentMessageProxy:
 async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     """
     When OWNER_ID types a .dot command in a group, execute it across ALL connected
-    accounts & their groups exactly once (with 1 summary reply, no spam).
+    accounts exactly once and ALWAYS reply back with a single per-account summary.
+    Falls back to DMing OWNER_ID via Main Bot if the group reply fails.
     """
+    import html as _html
+    from worker.utils import mask_phone, send_direct_user_message
+
     chat_id = getattr(event_message, "chat_id", None)
     msg_id = getattr(event_message, "id", None)
     dedupe_key = (chat_id, msg_id)
@@ -97,26 +110,76 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
         for old_k in list(_group_cmd_dedupe)[:250]:
             _group_cmd_dedupe.discard(old_k)
 
+    raw_text = (getattr(event_message, "text", None) or "").strip()
+    cmd_name = raw_text.split()[0] if raw_text else ".cmd"
     targets = list(all_active_senders.values()) or [origin_sender]
-    executed = 0
+
+    ok_cnt, skip_cnt, fail_cnt = 0, 0, 0
+    lines = []
+
     for target in targets:
         if not target or not getattr(target, "client", None):
             continue
+        label = f"{target.user_id} ({mask_phone(getattr(target, 'phone', ''))})"
         if not target.client.is_connected():
+            fail_cnt += 1
+            lines.append(f"❌ <code>{_html.escape(label)}</code> — disconnected")
             continue
-        msg_obj = event_message if target is origin_sender else _SilentMessageProxy(event_message)
+
+        proxy = _CaptureMessageProxy(event_message)
         try:
-            await process_command(
+            handled = await process_command(
                 target.client,
                 target.user_id,
-                msg_obj,
+                proxy,
                 sender=target,
                 actor_id=OWNER_ID,
             )
-            executed += 1
+            if not handled:
+                skip_cnt += 1
+                lines.append(f"⚪ <code>{_html.escape(label)}</code> — ignored/unknown cmd")
+                continue
+
+            out = proxy.replies[-1].replace("\n", " ")[:90] if proxy.replies else "Executed"
+            low = out.lower()
+            if out.startswith("❌") or "failed" in low or "error:" in low:
+                fail_cnt += 1
+            elif out.startswith("⚪") or "skipped" in low or "already" in low:
+                skip_cnt += 1
+            else:
+                ok_cnt += 1
+            lines.append(f"<code>{_html.escape(label)}</code> — {_html.escape(out)}")
         except Exception as exc:
-            logger.warning(f"Broadcast dot-cmd failed on ({target.user_id}, {target.phone}): {exc}")
-    return executed
+            fail_cnt += 1
+            lines.append(f"❌ <code>{_html.escape(label)}</code> — {_html.escape(str(exc)[:70])}")
+            logger.warning(f"Broadcast dot-cmd failed on {label}: {exc}")
+
+    shown = "\n".join(lines[:15])
+    if len(lines) > 15:
+        shown += f"\n<i>...+{len(lines) - 15} more account(s)</i>"
+
+    summary = (
+        f"<b>⚡ {_html.escape(cmd_name)} — ALL ACCOUNTS SUMMARY</b>\n"
+        f"<blockquote>"
+        f"<b>Total</b> <code>{ok_cnt + skip_cnt + fail_cnt}</code>  ·  "
+        f"<b>OK</b> <code>{ok_cnt}</code>  ·  "
+        f"<b>Skip</b> <code>{skip_cnt}</code>  ·  "
+        f"<b>Fail</b> <code>{fail_cnt}</code>"
+        f"</blockquote>\n"
+        + (shown if shown else "<i>No connected accounts found.</i>")
+    )
+
+    try:
+        await event_message.reply(summary, parse_mode="html")
+    except Exception as reply_err:
+        logger.warning(f"Group reply failed ({reply_err}) — sending summary DM to OWNER_ID")
+        try:
+            if OWNER_ID:
+                await send_direct_user_message(OWNER_ID, summary)
+        except Exception as dm_err:
+            logger.error(f"Owner DM fallback also failed: {dm_err}")
+
+    return ok_cnt + skip_cnt + fail_cnt
 
 logger = logging.getLogger(__name__)
 _cached_global_settings = None

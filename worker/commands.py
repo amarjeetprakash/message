@@ -217,19 +217,28 @@ async def _legacy_process_command_disabled(client: TelegramClient, user_id: int,
 
 
 async def reply_to_command(client: TelegramClient, message, text: str, auto_delete: bool = True, delete_delay: int = 30):
-    """Send a reply to the message that triggered the command, auto-delete after delete_delay."""
+    """Send a reply to the triggering message safely (never crashes on proxy or parse errors)."""
     import asyncio
-    reply = await message.reply(text, parse_mode="markdown")
-    
-    if auto_delete:
+    if message is None:
+        return None
+    try:
+        reply = await message.reply(text, parse_mode="markdown")
+    except Exception:
+        try:
+            reply = await message.reply(text)
+        except Exception as exc:
+            logger.debug(f"reply_to_command failed: {exc}")
+            return None
+
+    if auto_delete and reply is not None:
         async def _auto_delete():
             await asyncio.sleep(delete_delay)
             try:
                 await reply.delete()
                 await message.delete()
             except Exception:
-                pass  # Message may already be deleted
-        
+                pass
+
         asyncio.create_task(_auto_delete())
     return reply
 
