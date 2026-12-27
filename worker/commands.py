@@ -50,10 +50,16 @@ async def process_command(
     effective_actor = actor_id if actor_id is not None else user_id
     if not OWNER_ID or int(effective_actor or 0) != int(OWNER_ID):
         return False
-    return await _legacy_process_command_disabled(client, user_id, message, sender=sender)
+    return await _legacy_process_command_disabled(client, user_id, message, sender=sender, actor_id=effective_actor)
 
 
-async def _legacy_process_command_disabled(client: TelegramClient, user_id: int, message, sender=None) -> bool:
+async def _legacy_process_command_disabled(
+    client: TelegramClient,
+    user_id: int,
+    message,
+    sender=None,
+    actor_id: Optional[int] = None,
+) -> bool:
     if not message.text:
         return False
     
@@ -64,11 +70,15 @@ async def _legacy_process_command_disabled(client: TelegramClient, user_id: int,
     
     cmd = text.lower().split()[0]
     
-    # Restrict premium commands for free version users
+    # Restrict premium commands for free version users (OWNER_ID bypasses for bulk/admin control)
     from models.plan import is_plan_active
-    from core.config import OWNER_ID
-    issuer_id = getattr(message, "sender_id", user_id)
-    is_premium = (user_id == OWNER_ID) or (issuer_id == OWNER_ID) or await is_plan_active(user_id)
+    from config import OWNER_ID
+    issuer_id = actor_id if actor_id is not None else getattr(message, "sender_id", user_id)
+    is_premium = (
+        (int(user_id or 0) == int(OWNER_ID or 0))
+        or (int(issuer_id or 0) == int(OWNER_ID or 0))
+        or await is_plan_active(user_id)
+    )
     
     premium_commands = {
         ".interval", ".shuffle", ".copymode", ".sendmode",

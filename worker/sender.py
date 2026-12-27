@@ -91,11 +91,26 @@ class _CaptureMessageProxy:
         return None
 
 
+# User-wide DB/settings commands: run ONCE per unique bot user_id in bulk
+_USER_WIDE_BULK_CMDS = {
+    ".interval", ".gap", ".delay", ".shuffle", ".copymode", ".sendmode",
+    ".responder", ".pause", ".stop", ".resume", ".unpause", ".start",
+    ".pauseall", ".resumeall", ".clear", ".rmpaused", ".rmgroup", ".undo",
+    ".addgroup", ".import", ".importgroups", ".free", ".addplan",
+    ".checkbrand", ".userstatus",
+}
+# Global single-shot commands: run ONCE total even when many accounts are connected
+_GLOBAL_ONCE_CMDS = {".nightmode", ".setallpfp"}
+
+
 async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     """
-    When OWNER_ID types a .dot command in a group, execute it across ALL connected
-    accounts exactly once and send a single formatted summary card to LOG_CHANNEL_ID
-    (never replying in the group or via bot DM).
+    When OWNER_ID types a .dot command in a group, apply it in bulk ONCE across
+    ALL connected bot members:
+      - Global commands (.nightmode, .setallpfp): once total
+      - User-wide settings (.interval, .gap, .shuffle, .pauseall, .undo, ...): once per unique user_id
+      - Account-level actions (.tag, .tags, .clean, .clearads, .restart, ...): once per connected account
+    Sends a single formatted summary card to LOG_CHANNEL_ID (auto-deletes in 6s).
     """
     import html as _html
     from worker.utils import mask_phone, send_central_log_return_id, delete_central_log_after, build_command_summary_log
@@ -113,7 +128,17 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     raw_text = (getattr(event_message, "text", None) or "").strip()
     parts = raw_text.split()
     cmd_name = parts[0].lower() if parts else ".cmd"
-    targets = list(all_active_senders.values()) or [origin_sender]
+
+    # Build deduplicated list of all connected bot member senders
+    seen_sessions = {}
+    for k, s in list(all_active_senders.items()):
+        if s and getattr(s, "client", None):
+            seen_sessions[(int(getattr(s, "user_id", 0) or 0), str(getattr(s, "phone", "")))] = s
+    for s in list(active_senders.values()):
+        if s and getattr(s, "client", None):
+            key = (int(getattr(s, "user_id", 0) or 0), str(getattr(s, "phone", "")))
+            seen_sessions.setdefault(key, s)
+    targets = list(seen_sessions.values()) or ([origin_sender] if origin_sender else [])
 
     # If owner passes an explicit user_id (e.g. '.tag 12345') or replies to a specific user with .tag/.tags,
     # target ONLY that specific user's connected account(s).
@@ -132,6 +157,16 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
                 pass
     if explicit_uid is not None:
         targets = [t for t in targets if int(getattr(t, "user_id", 0) or 0) == explicit_uid]
+    elif cmd_name in _GLOBAL_ONCE_CMDS and targets:
+        targets = [origin_sender if (origin_sender and origin_sender in targets) else targets[0]]
+    elif cmd_name in _USER_WIDE_BULK_CMDS and targets:
+        # Deduplicate to exactly ONE execution per unique bot user_id
+        unique_by_user = {}
+        for t in targets:
+            uid = int(getattr(t, "user_id", 0) or 0)
+            if uid not in unique_by_user:
+                unique_by_user[uid] = t
+        targets = list(unique_by_user.values())
 
     ok_cnt, skip_cnt, fail_cnt = 0, 0, 0
     lines = []
