@@ -1,4 +1,4 @@
-"""Reusable 2-column executive inline keyboards for Main Bot."""
+"""Clean, balanced 2-column executive inline keyboards for Main Bot."""
 
 from __future__ import annotations
 
@@ -30,22 +30,21 @@ def home_kb(is_admin: bool = False, primary_cta: Optional[dict] = None) -> Inlin
     if primary_cta:
         b.row(_cta_button(primary_cta))
     b.row(
-        InlineKeyboardButton(text="📊 Dashboard", callback_data="nav:dash"),
-        InlineKeyboardButton(text="📱 My Accounts", callback_data="acct:list"),
+        InlineKeyboardButton(text="📱 Accounts", callback_data="acct:list"),
+        InlineKeyboardButton(text="👥 Groups", callback_data="grp:menu"),
     )
     b.row(
-        InlineKeyboardButton(text="👥 My Groups", callback_data="grp:menu"),
-        InlineKeyboardButton(text="📝 My Ads", callback_data="ad:menu"),
-    )
-    b.row(
+        InlineKeyboardButton(text="📝 Ads", callback_data="ad:menu"),
         InlineKeyboardButton(text="⚙️ Settings", callback_data="set:menu"),
-        InlineKeyboardButton(text="📈 Analytics", callback_data="act:menu"),
     )
     b.row(
-        InlineKeyboardButton(text="💎 Billing", callback_data="bill:menu"),
-        InlineKeyboardButton(text="🎁 Referrals", callback_data="bill:referrals"),
+        InlineKeyboardButton(text="📊 Stats", callback_data="act:menu"),
+        InlineKeyboardButton(text="💎 Plan", callback_data="bill:menu"),
     )
-    b.row(InlineKeyboardButton(text="🆘 Help & Support", callback_data="sup:menu"))
+    b.row(
+        InlineKeyboardButton(text="🎁 Refer", callback_data="bill:referrals"),
+        InlineKeyboardButton(text="🆘 Support", callback_data="sup:menu"),
+    )
     if is_admin:
         b.row(InlineKeyboardButton(text="🛡 Admin Panel", callback_data="adm:menu"))
     return b.as_markup()
@@ -60,21 +59,15 @@ def dash_kb(
     b = InlineKeyboardBuilder()
     if primary_cta:
         b.row(_cta_button(primary_cta))
-    # Quick account switcher strip when user has 2+ accounts
     if sessions and len(sessions) > 1:
         pills = []
         for idx, sess in enumerate(sessions[:3]):
             ph = sess.get("phone", "")
             mark = "★ " if ph == selected_phone else ""
-            short = mask_phone(ph, mask)
-            pills.append(InlineKeyboardButton(text=f"{mark}{short}", callback_data=f"nav:dash_sel:{idx}"))
+            pills.append(InlineKeyboardButton(text=f"{mark}{mask_phone(ph, mask)}", callback_data=f"nav:dash_sel:{idx}"))
         b.row(*pills)
     b.row(
         InlineKeyboardButton(text="🔄 Refresh", callback_data="nav:dash"),
-        InlineKeyboardButton(text="📱 Accounts", callback_data="acct:list"),
-    )
-    b.row(
-        InlineKeyboardButton(text="👥 Groups", callback_data="grp:menu"),
         InlineKeyboardButton(text="📈 Analytics", callback_data="act:menu"),
     )
     b.row(*_back_home())
@@ -125,26 +118,21 @@ def groups_menu_kb(has_groups: bool = True) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="📥 Bulk Import", callback_data="grp:import"),
     )
     b.row(
-        InlineKeyboardButton(text="📋 All Groups", callback_data="grp:list:all:0"),
-        InlineKeyboardButton(text="🟢 Active", callback_data="grp:list:active:0"),
-    )
-    b.row(
-        InlineKeyboardButton(text="⏸ Paused", callback_data="grp:list:paused:0"),
-        InlineKeyboardButton(text="⚠️ Failed", callback_data="grp:list:fail:0"),
-    )
-    b.row(
+        InlineKeyboardButton(text="📋 Browse Groups", callback_data="grp:list:all:0"),
         InlineKeyboardButton(text="🔍 Search", callback_data="grp:search"),
-        InlineKeyboardButton(text="🧹 Clean Dead", callback_data="grp:clean"),
     )
     b.row(
         InlineKeyboardButton(text="▶️ Resume All", callback_data="grp:resume_all"),
         InlineKeyboardButton(text="⏸ Pause All", callback_data="grp:pause_all"),
     )
     b.row(
+        InlineKeyboardButton(text="🧹 Clean Dead", callback_data="grp:clean"),
         InlineKeyboardButton(text="📤 Export .txt", callback_data="grp:export"),
-        InlineKeyboardButton(text="🗑 Clear All", callback_data="grp:clear_confirm"),
     )
-    b.row(*_back_home())
+    b.row(
+        InlineKeyboardButton(text="🗑 Clear All", callback_data="grp:clear_confirm"),
+        InlineKeyboardButton(text="🏠 Home", callback_data="nav:home"),
+    )
     return b.as_markup()
 
 
@@ -168,9 +156,8 @@ def ads_menu_kb(has_ads: bool = True) -> InlineKeyboardMarkup:
     )
     b.row(
         InlineKeyboardButton(text="🗑 Clear Ads", callback_data="ad:clear_confirm"),
-        InlineKeyboardButton(text="💥 Wipe Groups+Ads", callback_data="ad:wipe_confirm"),
+        InlineKeyboardButton(text="🏠 Home", callback_data="nav:home"),
     )
-    b.row(*_back_home())
     return b.as_markup()
 
 
@@ -198,7 +185,7 @@ def settings_menu_kb(cfg: dict) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text=f"🔀 Shuffle: {'ON' if cfg.get('shuffle_mode') else 'OFF'}", callback_data="set:tog:shuffle_mode"),
     )
     b.row(
-        InlineKeyboardButton(text=f"📋 Copy Mode: {'ON' if cfg.get('copy_mode') else 'OFF'}", callback_data="set:tog:copy_mode"),
+        InlineKeyboardButton(text=f"📋 Copy: {'ON' if cfg.get('copy_mode') else 'OFF'}", callback_data="set:tog:copy_mode"),
         InlineKeyboardButton(text=f"🔥 Warm-up: {'ON' if cfg.get('warmup_mode') else 'OFF'}", callback_data="set:tog:warmup_mode"),
     )
     b.row(
@@ -206,11 +193,9 @@ def settings_menu_kb(cfg: dict) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text=f"🔔 Alerts: {'ON' if cfg.get('notifications_enabled', True) else 'OFF'}", callback_data="set:tog:notifications_enabled"),
     )
     b.row(
-        InlineKeyboardButton(text=f"🙈 Mask Phone: {'ON' if cfg.get('mask_phone', True) else 'OFF'}", callback_data="set:tog:mask_phone"),
-        InlineKeyboardButton(text=f"🌍 TZ: {str(cfg.get('timezone', 'Asia/Kolkata')).split('/')[-1]}", callback_data="set:tz"),
+        InlineKeyboardButton(text="⚙️ Advanced", callback_data="set:advanced"),
+        InlineKeyboardButton(text="🏠 Home", callback_data="nav:home"),
     )
-    b.row(InlineKeyboardButton(text="♻️ Restore Defaults", callback_data="set:reset"))
-    b.row(*_back_home())
     return b.as_markup()
 
 
@@ -233,17 +218,20 @@ def activity_menu_kb(hours: int = 24) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def billing_menu_kb() -> InlineKeyboardMarkup:
+def billing_menu_kb(has_history: bool = False) -> InlineKeyboardMarkup:
     s = get_settings()
     b = InlineKeyboardBuilder()
     b.row(
         InlineKeyboardButton(text="🎟 Redeem Code", callback_data="bill:redeem"),
         InlineKeyboardButton(text="🎁 Referrals", callback_data="bill:referrals"),
     )
-    b.row(
-        InlineKeyboardButton(text="🧾 History", callback_data="bill:history"),
-        InlineKeyboardButton(text=f"💬 Contact {s.support_handle}", url=s.support_url),
-    )
+    if has_history:
+        b.row(
+            InlineKeyboardButton(text="🧾 History", callback_data="bill:history"),
+            InlineKeyboardButton(text=f"💬 {s.support_handle}", url=s.support_url),
+        )
+    else:
+        b.row(InlineKeyboardButton(text=f"💬 Contact {s.support_handle}", url=s.support_url))
     b.row(*_back_home())
     return b.as_markup()
 
@@ -256,10 +244,9 @@ def support_menu_kb() -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="📂 My Tickets", callback_data="sup:list"),
     )
     b.row(
-        InlineKeyboardButton(text="📖 Quick Tour", callback_data="sup:tour"),
-        InlineKeyboardButton(text="❓ FAQ", callback_data="sup:faq"),
+        InlineKeyboardButton(text="📖 Guide & FAQ", callback_data="sup:guide"),
+        InlineKeyboardButton(text=f"💬 {s.support_handle}", url=s.support_url),
     )
-    b.row(InlineKeyboardButton(text=f"💬 Contact {s.support_handle}", url=s.support_url))
     b.row(*_back_home())
     return b.as_markup()
 
@@ -268,26 +255,23 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.row(
         InlineKeyboardButton(text="👥 Users", callback_data="adm:users:all:0"),
-        InlineKeyboardButton(text="💎 Subscriptions", callback_data="adm:subs:active:0"),
+        InlineKeyboardButton(text="💎 Subs", callback_data="adm:subs:active:0"),
     )
     b.row(
         InlineKeyboardButton(text="💰 Payments", callback_data="adm:payments:pending:0"),
         InlineKeyboardButton(text="🎫 Tickets", callback_data="adm:tickets:open:0"),
     )
     b.row(
-        InlineKeyboardButton(text="📈 Group Limits", callback_data="adm:limits"),
-        InlineKeyboardButton(text="⚙️ Global Cfg", callback_data="adm:global"),
-    )
-    b.row(
+        InlineKeyboardButton(text="⚙️ Global Settings", callback_data="adm:global"),
         InlineKeyboardButton(text="🎟 Promo Codes", callback_data="adm:codes"),
+    )
+    b.row(
         InlineKeyboardButton(text="📢 Broadcast", callback_data="adm:broadcast"),
+        InlineKeyboardButton(text="🩺 System", callback_data="adm:system"),
     )
     b.row(
-        InlineKeyboardButton(text="🩺 System Health", callback_data="adm:system"),
         InlineKeyboardButton(text="📜 Audit Logs", callback_data="adm:audit"),
-    )
-    b.row(
         InlineKeyboardButton(text="📤 Export CSV", callback_data="adm:export_csv"),
-        InlineKeyboardButton(text="🏠 Home", callback_data="nav:home"),
     )
+    b.row(*_back_home())
     return b.as_markup()

@@ -18,8 +18,9 @@ Copy `.env.example` to `.env` and fill required keys. If `v3/.env` is missing, V
 |---|---|---|
 | `REDIS_URL` | blank | Enables Redis cache (auto memory fallback when blank/down) |
 | `LOG_CHANNEL_ID` | `0` | Receives formatted, throttled lifecycle & failure cards |
-| `PAYMENT_UPI_ID` | blank | Displayed on text billing invoices (no QR) |
-| `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` | blank | Optional Razorpay payment links |
+| `SESSION_ENCRYPTION_KEY` | blank | Fernet key to encrypt `session_string` at rest (legacy plaintext stays readable) |
+| `DAILY_SEND_CAP_DEFAULT` | `250` | Default max sends / 24h per account (`0` = unlimited) |
+| `FLOOD_AUTO_PAUSE_LIMIT` | `3` | Auto-pause account after N FloodWaits in 1 hour |
 | `TELEGRAM_PROXY_URL` | blank | Global proxy (`socks5://`, `http://`, or `mtproto://host:port?secret=HEX`) |
 | `MAX_GROUPS_PER_USER` / `FREE_MAX_GROUPS` | `100` / `10` | Initial caps (live-editable for all users via `/setgrouplimit`) |
 

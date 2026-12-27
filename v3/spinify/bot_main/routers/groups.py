@@ -69,6 +69,12 @@ async def cb_list(call: CallbackQuery) -> None:
     chunk = items[page * _PAGE : (page + 1) * _PAGE]
 
     b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="• All •" if status_filter == "all" else "All", callback_data="grp:list:all:0"),
+        InlineKeyboardButton(text="• Active •" if status_filter == "active" else "Active", callback_data="grp:list:active:0"),
+        InlineKeyboardButton(text="• Paused •" if status_filter == "paused" else "Paused", callback_data="grp:list:paused:0"),
+        InlineKeyboardButton(text="• Fail •" if status_filter == "fail" else "Fail", callback_data="grp:list:fail:0"),
+    )
     for g in chunk:
         dot = "🟢" if g.get("enabled", True) else ("⚠️" if g.get("fail_reason") else "⏸")
         title = (g.get("chat_title") or str(g["chat_id"]))[:34]

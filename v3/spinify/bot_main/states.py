@@ -23,6 +23,7 @@ class SettingsStates(StatesGroup):
     custom_interval = State()
     custom_gaps = State()
     auto_reply_text = State()
+    daily_cap = State()
 
 
 class BillingStates(StatesGroup):

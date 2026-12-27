@@ -306,21 +306,3 @@ async def cb_clear_yes(call: CallbackQuery) -> None:
         await actions_repo.enqueue(call.from_user.id, "clear_ads", phone=phone)
     await call.answer("Clear ads queued!", show_alert=True)
     await _render_ads_menu(call)
-
-
-@router.callback_query(F.data == "ad:wipe_confirm")
-async def cb_wipe_confirm(call: CallbackQuery) -> None:
-    await call.answer()
-    markup = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💥 Yes, Wipe All", callback_data="ad:wipe_yes"), InlineKeyboardButton(text="✖️ Cancel", callback_data="ad:menu")]
-    ])
-    await render_card(call, "<b>⚠️ Wipe All Groups AND Saved Ads?</b>\nThis cannot be undone.", reply_markup=markup)
-
-
-@router.callback_query(F.data == "ad:wipe_yes")
-async def cb_wipe_yes(call: CallbackQuery) -> None:
-    phone = await _active_phone(call.from_user.id)
-    if phone:
-        await actions_repo.enqueue(call.from_user.id, "clear_all", phone=phone)
-    await call.answer("Wipe queued!", show_alert=True)
-    await _render_ads_menu(call)

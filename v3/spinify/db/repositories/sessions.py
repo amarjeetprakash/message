@@ -5,7 +5,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from spinify.core.crypto import decrypt_session, encrypt_session
 from spinify.core.database import get_database
+
+
+def _decrypt_doc(doc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not doc:
+        return doc
+    if doc.get("session_string"):
+        doc["session_string"] = decrypt_session(str(doc["session_string"]))
+    return doc
 
 
 async def upsert_session(
@@ -21,7 +30,7 @@ async def upsert_session(
     update: Dict[str, Any] = {
         "user_id": user_id,
         "phone": phone,
-        "session_string": session_string,
+        "session_string": encrypt_session(session_string),
         "api_id": api_id,
         "api_hash": api_hash,
         "connected": True,
@@ -46,20 +55,22 @@ async def get_session(user_id: int, phone: Optional[str] = None) -> Optional[Dic
     query: Dict[str, Any] = {"user_id": user_id}
     if phone:
         query["phone"] = phone
-    return await get_database().sessions.find_one(query)
+    return _decrypt_doc(await get_database().sessions.find_one(query))
 
 
 async def get_user_sessions(user_id: int, connected_only: bool = True) -> List[Dict[str, Any]]:
     query: Dict[str, Any] = {"user_id": user_id}
     if connected_only:
         query["connected"] = True
-    return await get_database().sessions.find(query).sort("connected_at", 1).to_list(length=None)
+    rows = await get_database().sessions.find(query).sort("connected_at", 1).to_list(length=None)
+    return [_decrypt_doc(r) for r in rows if r]
 
 
 async def get_all_connected_sessions() -> List[Dict[str, Any]]:
-    return await get_database().sessions.find(
+    rows = await get_database().sessions.find(
         {"connected": True, "worker_disabled": {"$ne": True}}
     ).to_list(length=None)
+    return [_decrypt_doc(r) for r in rows if r]
 
 
 async def disconnect_session(user_id: int, phone: Optional[str] = None) -> int:

@@ -197,6 +197,48 @@ async def msg_ar_edit(message: Message, state: FSMContext) -> None:
     await message.answer("✅ Auto-reply text updated.", reply_markup=kb.settings_menu_kb(cfg))
 
 
+@router.callback_query(F.data == "set:advanced")
+async def cb_advanced(call: CallbackQuery) -> None:
+    await call.answer()
+    cfg = await config_repo.get_user_config(call.from_user.id)
+    cap = int(cfg.get("daily_send_cap", get_settings().daily_send_cap_default))
+    cap_lbl = f"{cap}/day" if cap > 0 else "Unlimited"
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text=f"🙈 Mask Phone: {'ON' if cfg.get('mask_phone', True) else 'OFF'}", callback_data="set:tog:mask_phone"),
+        InlineKeyboardButton(text=f"🌍 TZ: {str(cfg.get('timezone', 'Asia/Kolkata')).split('/')[-1]}", callback_data="set:tz"),
+    )
+    b.row(
+        InlineKeyboardButton(text=f"🛡 Daily Cap: {cap_lbl}", callback_data="set:daily_cap"),
+        InlineKeyboardButton(text="♻️ Restore Defaults", callback_data="set:reset"),
+    )
+    b.row(
+        InlineKeyboardButton(text="⬅️ Settings", callback_data="set:menu"),
+        InlineKeyboardButton(text="🏠 Home", callback_data="nav:home"),
+    )
+    await render_card(call, "<b>⚙️ Advanced Settings</b>\n\nPrivacy, timezone, daily anti-ban cap & defaults:", reply_markup=b.as_markup())
+
+
+@router.callback_query(F.data == "set:daily_cap")
+async def cb_daily_cap(call: CallbackQuery, state: FSMContext) -> None:
+    await call.answer()
+    await state.set_state(SettingsStates.daily_cap)
+    await render_card(call, "<b>🛡 Daily Send Cap (per account)</b>\n\nSend max messages per 24h (<code>0</code> for unlimited, recommended <code>150–300</code>):")
+
+
+@router.message(SettingsStates.daily_cap, F.text)
+async def msg_daily_cap(message: Message, state: FSMContext) -> None:
+    raw = (message.text or "").strip()
+    if not raw.isdigit():
+        await message.answer("Enter a number (e.g. <code>250</code> or <code>0</code> for unlimited).")
+        return
+    cap = max(0, min(5000, int(raw)))
+    cfg = await config_repo.update_user_config(message.from_user.id, daily_send_cap=cap)
+    await state.clear()
+    label = f"{cap}/day" if cap > 0 else "Unlimited"
+    await message.answer(f"✅ Daily send cap set to <code>{label}</code>.", reply_markup=kb.settings_menu_kb(cfg))
+
+
 @router.callback_query(F.data == "set:reset")
 async def cb_reset(call: CallbackQuery) -> None:
     await config_repo.reset_user_config(call.from_user.id)

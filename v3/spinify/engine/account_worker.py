@@ -150,6 +150,14 @@ class AccountWorker:
         user_cfg = await config_repo.get_user_config(self.user_id)
         is_prem = await plans_repo.is_plan_active(self.user_id)
 
+        # Check daily anti-ban send cap before starting cycle
+        daily_cap = int(user_cfg.get("daily_send_cap", get_settings().daily_send_cap_default))
+        if daily_cap > 0:
+            sent_today = await logs_repo.count_sends_last_24h(self.user_id, phone=self.phone)
+            if sent_today >= daily_cap:
+                logger.info(f"[{self.user_id}/{self.phone}] Daily send cap reached ({sent_today}/{daily_cap}).")
+                return
+
         # Tune base gap, warm-up & slow night-mode pacing dynamically (keeps sending overnight, just slower)
         base_gap = int(user_cfg.get("group_gap_sec") or get_settings().group_gap_seconds)
         self.delay.base_gap = max(10, base_gap) if is_prem else max(25, base_gap)
@@ -221,6 +229,20 @@ class AccountWorker:
                     dedupe_key=f"fw:{self.user_id}:{self.phone}",
                     cooldown_seconds=300,
                 )
+                limit = get_settings().flood_auto_pause_limit
+                if self.delay.should_auto_pause(limit=limit):
+                    await sessions_repo.set_session_paused(self.user_id, self.phone, True)
+                    await logs_repo.log_event(
+                        "account", f"Auto-paused {self.phone} after {limit} FloodWaits in 1h",
+                        user_id=self.user_id, phone=self.phone,
+                    )
+                    if user_cfg.get("notifications_enabled", True):
+                        await notify_user(
+                            self.user_id,
+                            f"⏸ <b>Account Auto-Paused for Safety</b>\n"
+                            f"<code>{self.phone}</code> hit {limit} FloodWaits in 1 hour. "
+                            f"Resume when ready from <b>Accounts</b>.",
+                        )
                 break
 
             except PeerFloodError:

@@ -24,34 +24,24 @@ async def cb_menu(call: CallbackQuery, state: FSMContext) -> None:
     await render_card(call, "<b>🆘 Help & Support</b>\n\nChoose a guide or open a support ticket:", reply_markup=kb.support_menu_kb())
 
 
-@router.callback_query(F.data == "sup:tour")
-async def cb_tour(call: CallbackQuery) -> None:
+@router.callback_query(F.data == "sup:guide")
+async def cb_guide(call: CallbackQuery) -> None:
     await call.answer()
     text = (
-        "<b>📖 Quick Start Tour</b>\n\n"
-        "<b>1. Connect Account</b> — Open Login Bot, enter phone, verify OTP/2FA.\n"
-        "<b>2. Add Groups</b> — Use My Groups → Add Group or Bulk Import.\n"
-        "<b>3. Create Ad</b> — Use My Ads → Create Ad (supports media & Small Caps).\n"
-        "<b>4. Tune Safety</b> — In Settings, keep Warm-up ON for new accounts.\n"
-        "<b>5. Monitor</b> — Track delivery rate & FloodWaits in Analytics."
+        "<b>📖 Quick Guide & FAQ</b>\n\n"
+        "<b>Setup:</b>\n"
+        "1. Connect account → Add groups → Create ad → Start Campaign.\n\n"
+        "<b>FAQ:</b>\n"
+        "• <b>Passwords stored?</b> No — only encrypted Telethon session strings.\n"
+        "• <b>On FloodWait?</b> Auto-backoff & pauses after repeated limits.\n"
+        "• <b>Per-account proxy?</b> Yes — Accounts → Account → Set Proxy.\n"
+        "• <b>Night mode?</b> Slows down 2.5× overnight instead of stopping."
     )
     b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="⬅️ Support", callback_data="sup:menu"))
-    await render_card(call, text, reply_markup=b.as_markup())
-
-
-@router.callback_query(F.data == "sup:faq")
-async def cb_faq(call: CallbackQuery) -> None:
-    await call.answer()
-    text = (
-        "<b>❓ Frequently Asked Questions</b>\n\n"
-        "<b>Q: Are passwords stored?</b>\nNo. Only your Telethon session string is saved.\n\n"
-        "<b>Q: What happens on FloodWait?</b>\nThe V3 anti-ban engine backs off automatically with adaptive decay.\n\n"
-        "<b>Q: Can I use a proxy per account?</b>\nYes! Go to My Accounts → Account → Set Proxy.\n\n"
-        "<b>Q: How do referrals work?</b>\nShare your link from Billing → Referrals to earn bonus days."
+    b.row(
+        InlineKeyboardButton(text="⬅️ Support", callback_data="sup:menu"),
+        InlineKeyboardButton(text="🏠 Home", callback_data="nav:home"),
     )
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="⬅️ Support", callback_data="sup:menu"))
     await render_card(call, text, reply_markup=b.as_markup())
 
 

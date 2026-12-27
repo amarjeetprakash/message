@@ -38,6 +38,15 @@ async def log_send(
         )
 
 
+async def count_sends_last_24h(user_id: int, phone: Optional[str] = None) -> int:
+    """Count successful sends in the last 24 hours for daily anti-ban cap checks."""
+    since = datetime.utcnow() - timedelta(hours=24)
+    query: Dict[str, Any] = {"user_id": user_id, "status": "success", "sent_at": {"$gte": since}}
+    if phone:
+        query["phone"] = phone
+    return await get_database().send_logs.count_documents(query)
+
+
 async def get_user_analytics(user_id: int, hours: int = 24, phone: Optional[str] = None) -> Dict[str, Any]:
     db = get_database()
     since = datetime.utcnow() - timedelta(hours=hours)

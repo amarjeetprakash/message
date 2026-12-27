@@ -13,7 +13,6 @@ from telethon.tl.functions.channels import JoinChannelRequest
 from telethon.tl.types import ChatInvite, ChatInviteAlready
 
 from spinify.core.config import get_settings
-from spinify.core.security import is_owner, resolve_safe_staged_path
 from spinify.db.repositories import actions as actions_repo
 from spinify.db.repositories import config as config_repo
 from spinify.db.repositories import groups as groups_repo
@@ -21,6 +20,8 @@ from spinify.db.repositories import logs as logs_repo
 from spinify.db.repositories import plans as plans_repo
 from spinify.services.error_mapper import map_telegram_error
 from spinify.services.formatting import is_system_message, to_small_caps
+from spinify.services.notifications import notify_user
+from spinify.core.security import escape_html, is_owner, resolve_safe_staged_path
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,14 @@ async def process_pending_actions(client, user_id: int, phone: str, worker=None,
     return done
 
 
+async def _finish(action_id: str, user_id: int, action_type: str, result: str, status: str = "completed", error: str | None = None) -> None:
+    """Persist action result and push an instant 1-line completion update to the user."""
+    await actions_repo.complete(action_id, result, status=status, error=error)
+    icon = "✅" if status == "completed" else "⚠️"
+    label = action_type.replace("_", " ").title()
+    await notify_user(user_id, f"{icon} <b>{escape_html(label)}</b> — {escape_html(result)}")
+
+
 async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any], worker=None) -> None:
     aid = action["action_id"]
     atype = action.get("action_type", "")
@@ -95,18 +104,18 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
     s = get_settings()
 
     if atype not in actions_repo.ALLOWED_ACTION_TYPES:
-        await actions_repo.complete(aid, "Unsupported action.", status="failed", error="invalid_action")
+        await _finish(aid, user_id, atype, "Unsupported action.", status="failed", error="invalid_action")
         return
 
     if atype in actions_repo.PREMIUM_ACTION_TYPES and not is_owner(user_id):
         if not await plans_repo.is_plan_active(user_id):
-            await actions_repo.complete(aid, "Premium plan required.", status="failed", error="premium_required")
+            await _finish(aid, user_id, atype, "Premium plan required.", status="failed", error="premium_required")
             return
 
     try:
         if atype == "show_ads":
             ads = await collect_saved_ads(client, user_id, phone)
-            await actions_repo.complete(aid, f"Synced {len(ads)} ad(s) from Saved Messages.")
+            await _finish(aid, user_id, atype, f"Synced {len(ads)} ad(s) from Saved Messages.")
             return
 
         if atype == "set_ad":
@@ -203,7 +212,7 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
                         break
                 except Exception:
                     failed += 1
-            await actions_repo.complete(aid, f"Added {added} group(s), failed/skipped {failed}.")
+            await _finish(aid, user_id, atype, f"Added {added} group(s), failed/skipped {failed}.")
             return
 
         if atype == "list_folders":
@@ -234,14 +243,16 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
                     if mapped["error_code"] in ("LINK_INVALID", "ENTITY_NOT_FOUND", "PERMISSION_DENIED", "TOPIC_CLOSED", "DISCUSSION_GROUP_REQUIRED"):
                         await groups_repo.remove_group(user_id, int(g["chat_id"]), phone=phone)
                         live_removed += 1
-            await actions_repo.complete(aid, f"Cleaned {removed_stale} stale + {removed_repeat} repeat-fail + {live_removed} dead group(s).")
+            await _finish(aid, user_id, atype, f"Cleaned {removed_stale} stale + {removed_repeat} repeat-fail + {live_removed} dead group(s).")
             return
 
         if atype == "health_check":
             me = await client.get_me()
             dialogs = await client.get_dialogs(limit=1)
-            await actions_repo.complete(
+            await _finish(
                 aid,
+                user_id,
+                atype,
                 f"Online as {me.first_name or 'User'} (@{me.username or 'no_username'}) • Dialogs accessible ({len(dialogs) > 0}).",
             )
             return
@@ -259,7 +270,7 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
             msg = await client.get_messages("me", ids=ads[0]["msg_id"])
             await client.send_message(int(target["chat_id"]), msg)
             await logs_repo.log_send(user_id, int(target["chat_id"]), ads[0]["msg_id"], status="success", phone=phone)
-            await actions_repo.complete(aid, f"Test send succeeded to '{target.get('chat_title', target['chat_id'])}'.")
+            await _finish(aid, user_id, atype, f"Test send succeeded to '{target.get('chat_title', target['chat_id'])}'.")
             return
 
         if atype == "setpfp":
@@ -297,9 +308,4 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
     except Exception as exc:
         mapped = map_telegram_error(exc)
         logger.warning(f"[{user_id}/{phone}] Action {atype} failed: {mapped['display_message']}")
-        await actions_repo.complete(
-            aid,
-            mapped["display_message"],
-            status="failed",
-            error=mapped["error_code"],
-        )
+        await _finish(aid, user_id, atype, mapped["display_message"], status="failed", error=mapped["error_code"])

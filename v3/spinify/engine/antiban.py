@@ -20,6 +20,7 @@ class AdaptiveDelayController:
     multiplier: float = 1.0
     success_streak: int = 0
     flood_count_window: int = 0
+    flood_timestamps: list = field(default_factory=list)
     last_flood_at: Optional[datetime] = None
     cooldown_until: Optional[datetime] = None
     _rng: random.Random = field(default_factory=random.Random, repr=False)
@@ -49,8 +50,11 @@ class AdaptiveDelayController:
 
     def on_flood_wait(self, wait_seconds: int, now: Optional[datetime] = None) -> int:
         ref = now or datetime.utcnow()
+        cutoff = ref - timedelta(hours=1)
+        self.flood_timestamps = [t for t in self.flood_timestamps if t >= cutoff]
+        self.flood_timestamps.append(ref)
         self.last_flood_at = ref
-        self.flood_count_window += 1
+        self.flood_count_window = len(self.flood_timestamps)
         self.success_streak = 0
         boosted = max(self.multiplier * 1.4, (wait_seconds / max(1, self.base_gap)) * 1.1)
         self.multiplier = min(self.max_multiplier, boosted)
@@ -58,6 +62,13 @@ class AdaptiveDelayController:
         padded = int(wait_seconds + self._rng.uniform(3, 10))
         self.cooldown_until = ref + timedelta(seconds=padded)
         return padded
+
+    def should_auto_pause(self, limit: int = 3, now: Optional[datetime] = None) -> bool:
+        ref = now or datetime.utcnow()
+        cutoff = ref - timedelta(hours=1)
+        self.flood_timestamps = [t for t in self.flood_timestamps if t >= cutoff]
+        self.flood_count_window = len(self.flood_timestamps)
+        return self.flood_count_window >= max(1, limit)
 
     def on_peer_flood(self, cooldown_hours: int = 2, now: Optional[datetime] = None) -> datetime:
         ref = now or datetime.utcnow()

@@ -27,6 +27,7 @@ def default_user_config(user_id: int) -> Dict[str, Any]:
         "mask_phone": True,
         "timezone": s.timezone,
         "warmup_mode": False,
+        "daily_send_cap": s.daily_send_cap_default,
         "selected_phone": None,
         "updated_at": datetime.utcnow(),
     }

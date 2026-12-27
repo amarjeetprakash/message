@@ -460,13 +460,27 @@ async def cb_global(call: CallbackQuery) -> None:
         return
     await call.answer()
     g = await config_repo.get_global_settings()
+    prem_cap, free_cap = await config_repo.get_effective_group_limits()
     b = InlineKeyboardBuilder()
     b.row(
         InlineKeyboardButton(text=f"Maintenance: {'ON' if g.get('maintenance_mode') else 'OFF'}", callback_data="adm:g_maint"),
         InlineKeyboardButton(text=f"Night: {g.get('night_mode_force', 'auto')}", callback_data="adm:g_night"),
     )
-    b.row(InlineKeyboardButton(text="⬅️ Admin", callback_data="adm:menu"))
-    await render_card(call, "<b>⚙️ Global Settings</b>", reply_markup=b.as_markup())
+    b.row(InlineKeyboardButton(text=f"📈 Group Limits ({prem_cap} / {free_cap})", callback_data="adm:limits"))
+    b.row(
+        InlineKeyboardButton(text="⬅️ Admin", callback_data="adm:menu"),
+        InlineKeyboardButton(text="🏠 Home", callback_data="nav:home"),
+    )
+    await render_card(
+        call,
+        f"<b>⚙️ Global Settings</b>\n\n"
+        f"<blockquote>"
+        f"<b>Maintenance</b>   {'ON' if g.get('maintenance_mode') else 'OFF'}\n"
+        f"<b>Night Mode</b>    <code>{g.get('night_mode_force', 'auto')}</code> (2.5× slow pacing)\n"
+        f"<b>Group Caps</b>    Prem <code>{prem_cap}</code> · Free <code>{free_cap}</code>"
+        f"</blockquote>",
+        reply_markup=b.as_markup(),
+    )
 
 
 @router.callback_query(F.data == "adm:g_maint")

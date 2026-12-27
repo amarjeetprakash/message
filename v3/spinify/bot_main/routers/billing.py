@@ -30,6 +30,7 @@ async def cb_menu(call: CallbackQuery, state: FSMContext) -> None:
     await call.answer()
     plan = await plans_repo.get_plan(call.from_user.id)
     prem_cap, free_cap = await config_repo.get_effective_group_limits()
+    history_rows = await payments_repo.list_user_payments(call.from_user.id, limit=1)
     pinfo = describe_plan(call.from_user.id, plan)
     text = (
         f"<b>💎 Plan & Perks</b>\n\n"
@@ -45,7 +46,7 @@ async def cb_menu(call: CallbackQuery, state: FSMContext) -> None:
         f"• Up to <code>{prem_cap}</code> groups per account (Free: <code>{free_cap}</code>)\n"
         f"• Custom intervals, warm-up pacing & analytics"
     )
-    await render_card(call, text, reply_markup=kb.billing_menu_kb())
+    await render_card(call, text, reply_markup=kb.billing_menu_kb(has_history=bool(history_rows)))
 
 
 @router.callback_query(F.data == "bill:redeem")

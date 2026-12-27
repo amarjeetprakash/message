@@ -155,7 +155,10 @@ class Settings(BaseModel):
     telegram_proxy_port: int = 0
     telegram_proxy_secret: str = ""
 
-    # Storage & TLS
+    # Storage, encryption & TLS
+    session_encryption_key: str = ""
+    daily_send_cap_default: int = 250
+    flood_auto_pause_limit: int = 3
     data_dir: Path = Field(default_factory=lambda: _V3_ROOT / "data")
     bot_ssl_verify: bool = True
     log_level: str = "INFO"
@@ -255,6 +258,9 @@ def _load_settings_from_env() -> Settings:
         telegram_proxy_server=os.getenv("TELEGRAM_PROXY_SERVER", "").strip(),
         telegram_proxy_port=_int_env("TELEGRAM_PROXY_PORT", 0),
         telegram_proxy_secret=os.getenv("TELEGRAM_PROXY_SECRET", "").strip(),
+        session_encryption_key=os.getenv("SESSION_ENCRYPTION_KEY", "").strip(),
+        daily_send_cap_default=max(0, _int_env("DAILY_SEND_CAP_DEFAULT", 250)),
+        flood_auto_pause_limit=max(1, _int_env("FLOOD_AUTO_PAUSE_LIMIT", 3)),
         bot_ssl_verify=_bool_env("BOT_SSL_VERIFY", True),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper(),
     )

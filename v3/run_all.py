@@ -11,6 +11,7 @@ from spinify.core.cache import get_cache
 from spinify.core.config import get_settings
 from spinify.core.database import close_database, init_database
 from spinify.core.logging import setup_logging
+from spinify.core.watchdog import run_worker_watchdog
 from spinify.engine.manager import WorkerManager
 
 
@@ -36,6 +37,7 @@ async def main() -> None:
     tasks = [
         asyncio.create_task(main_dp.start_polling(main_bot, handle_signals=False), name="main_bot"),
         asyncio.create_task(worker.run(), name="worker_manager"),
+        asyncio.create_task(run_worker_watchdog(), name="worker_watchdog"),
     ]
 
     try:
