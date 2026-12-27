@@ -357,6 +357,21 @@ async def send_central_log_return_id(text: str) -> Optional[int]:
         return None
 
 
+async def delete_central_log_after(message_id: Optional[int], delay_seconds: int = 6) -> None:
+    """Auto-delete a sent message from LOG_CHANNEL_ID after delay_seconds."""
+    import asyncio
+    from config import LOG_CHANNEL_ID, MAIN_BOT_TOKEN
+    if not LOG_CHANNEL_ID or not MAIN_BOT_TOKEN or not message_id:
+        return
+    await asyncio.sleep(max(0, delay_seconds))
+    try:
+        from shared.bot_init import create_base_bot
+        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
+            await bot.delete_message(chat_id=LOG_CHANNEL_ID, message_id=message_id)
+    except Exception as e:
+        logging.getLogger(__name__).debug(f"Failed to auto-delete central log {message_id}: {e}")
+
+
 async def edit_central_log(message_id: int, text: str) -> bool:
     """Edit a previously sent message in the central LOG_CHANNEL_ID."""
     from config import LOG_CHANNEL_ID

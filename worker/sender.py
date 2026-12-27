@@ -98,7 +98,7 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     (never replying in the group or via bot DM).
     """
     import html as _html
-    from worker.utils import mask_phone, send_central_log, build_command_summary_log
+    from worker.utils import mask_phone, send_central_log_return_id, delete_central_log_after, build_command_summary_log
 
     chat_id = getattr(event_message, "chat_id", None)
     msg_id = getattr(event_message, "id", None)
@@ -172,7 +172,9 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     )
 
     try:
-        await send_central_log(summary)
+        log_msg_id = await send_central_log_return_id(summary)
+        if log_msg_id:
+            asyncio.create_task(delete_central_log_after(log_msg_id, 6))
     except Exception as log_err:
         logger.error(f"Failed to send command summary to log channel: {log_err}")
 
