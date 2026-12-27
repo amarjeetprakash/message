@@ -92,12 +92,24 @@ class _CaptureMessageProxy:
 
 
 # User-wide DB/settings commands: run ONCE per unique bot user_id in bulk
+# User-wide SETTINGS commands ONLY: apply once per unique bot user_id in bulk.
+# NEVER include ad/group commands here — every user's ads and groups stay 100% isolated!
 _USER_WIDE_BULK_CMDS = {
     ".interval", ".gap", ".delay", ".shuffle", ".copymode", ".sendmode",
     ".responder", ".pause", ".stop", ".resume", ".unpause", ".start",
-    ".pauseall", ".resumeall", ".clear", ".rmpaused", ".rmgroup", ".undo",
-    ".addgroup", ".import", ".importgroups", ".free", ".addplan",
+    ".pauseall", ".resumeall", ".free", ".addplan",
     ".checkbrand", ".userstatus",
+}
+# Personal ads & groups commands: STRICTLY scoped to OWNER's own account(s) only!
+# Never broadcast across other users so owner ads/groups NEVER mix with or overwrite users' sets.
+_OWNER_PERSONAL_CMDS = {
+    ".setads", ".setad", ".addad", ".ad",
+    ".remove", ".rmad", ".delad", ".deletead", ".delads", ".rmads",
+    ".clearads", ".clearall", ".wipeall",
+    ".addgroup", ".rmgroup", ".rmpaused", ".clear",
+    ".import", ".importgroups", ".export", ".exportgroups",
+    ".join", ".joinfolder", ".addlist", ".addfolder", ".folders",
+    ".show", ".groups", ".undo", ".setpfp", ".setpic",
 }
 # Global single-shot commands: run ONCE total even when many accounts are connected
 _GLOBAL_ONCE_CMDS = {".nightmode", ".setallpfp"}
@@ -105,11 +117,15 @@ _GLOBAL_ONCE_CMDS = {".nightmode", ".setallpfp"}
 
 async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     """
-    When OWNER_ID types a .dot command in a group, apply it in bulk ONCE across
-    ALL connected bot members:
+    When OWNER_ID types a .dot command in a group:
+      - Personal ad/group commands (.setads, .clearads, .addgroup, .join, .clear, .undo, ...):
+        run STRICTLY on OWNER_ID's own account(s) ONLY — never affect other users' ads or groups!
       - Global commands (.nightmode, .setallpfp): once total
-      - User-wide settings (.interval, .gap, .shuffle, .pauseall, .undo, ...): once per unique user_id
-      - Account-level actions (.tag, .tags, .clean, .clearads, .restart, ...): once per connected account
+      - User-wide settings (.interval, .gap, .shuffle, .copymode, .sendmode, .pauseall, ...):
+        once per unique user_id
+      - Explicit targeted commands (.tag <id>, .tags <id>, or reply): only that target user
+      - Account-level checks/tags (.tag, .tags, .clean, .health, .check, .restart, ...):
+        once per connected account
     Sends a single formatted summary card to LOG_CHANNEL_ID (auto-deletes in 6s).
     """
     import html as _html
@@ -157,6 +173,9 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
                 pass
     if explicit_uid is not None:
         targets = [t for t in targets if int(getattr(t, "user_id", 0) or 0) == explicit_uid]
+    elif cmd_name in _OWNER_PERSONAL_CMDS:
+        # Strictly isolate personal ads/groups commands to OWNER_ID's own account(s) only!
+        targets = [t for t in targets if OWNER_ID and int(getattr(t, "user_id", 0) or 0) == int(OWNER_ID)]
     elif cmd_name in _GLOBAL_ONCE_CMDS and targets:
         targets = [origin_sender if (origin_sender and origin_sender in targets) else targets[0]]
     elif cmd_name in _USER_WIDE_BULK_CMDS and targets:
@@ -174,6 +193,9 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     if explicit_uid is not None and not targets:
         fail_cnt = 1
         lines.append(f"❌ <code>{_html.escape(str(explicit_uid))}</code> — account not connected")
+    elif cmd_name in _OWNER_PERSONAL_CMDS and not targets:
+        skip_cnt = 1
+        lines.append(f"⚪ <code>{_html.escape(cmd_name)}</code> — owner account not connected (other users protected)")
 
     def _clean_detail(raw: str) -> str:
         cleaned = re.sub(r"[`*_]+", "", (raw or "").replace("\n", " ")).strip()
