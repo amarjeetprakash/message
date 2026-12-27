@@ -2593,23 +2593,20 @@ async def handle_setads(client: TelegramClient, user_id: int, message, sender=No
             except Exception as del_err:
                 logger.warning(f"[User {user_id}] Failed to clear old ads in handle_setads: {del_err}")
 
-        from shared.utils import to_small_caps
-
         if message.is_reply:
             reply_msg = await message.get_reply_message()
             if not reply_msg:
                 await status_msg.edit("❌ **Error:** Could not fetch replied message.")
                 return
             
-            # Send/copy reply_msg to Saved Messages
+            # Send/copy reply_msg to Saved Messages preserving exact original text & formatting
             if reply_msg.text or reply_msg.media:
-                formatted_text = to_small_caps(reply_msg.text) if reply_msg.text else None
                 try:
                     saved_msg = await client.send_message(
                         'me',
-                        message=formatted_text,
+                        message=reply_msg.text or None,
                         file=reply_msg.media,
-                        formatting_entities=reply_msg.entities if (reply_msg.text and not formatted_text) else None
+                        formatting_entities=reply_msg.entities if reply_msg.text else None
                     )
                 except Exception:
                     saved_msg = await client.forward_messages('me', reply_msg)
@@ -2625,10 +2622,9 @@ async def handle_setads(client: TelegramClient, user_id: int, message, sender=No
                 await status_msg.edit("❌ **Usage:** `.setads <ad message>` or reply to a message with `.setads`.")
                 return
                 
-            formatted_cmd_text = to_small_caps(cmd_text) if cmd_text else None
             saved_msg = await client.send_message(
                 'me',
-                message=formatted_cmd_text,
+                message=cmd_text or None,
                 file=message.media
             )
             

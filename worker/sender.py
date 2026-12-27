@@ -1661,64 +1661,22 @@ class UserSender:
     
     async def get_all_saved_messages(self) -> list:
         """
-        Fetch ALL Saved Messages (excluding command messages, status responses, and service messages).
-        Enforces default message policy:
-        - If NO custom ad is set by user, set default ad message in Saved Messages.
-        - If custom ad IS set by user, remove the default ad message from Saved Messages.
-        - Automatically purges any stray bot status/system messages from Saved Messages.
+        Read-only fetch of user's Saved Messages (excluding commands, status replies, and empty/service messages).
+        NEVER modifies, overwrites, inserts DEFAULT_AD_MESSAGE, or deletes anything in Saved Messages.
         """
         try:
-            default_text = DEFAULT_AD_MESSAGE.strip()
-            raw_messages = []
-            stray_system_msg_ids = []
-
+            messages = []
             from shared.utils import is_system_or_command_message
 
             async for msg in self.client.iter_messages('me', limit=100):
                 if is_system_or_command_message(msg):
-                    # Skip commands/system replies cleanly — NEVER delete user messages from Saved Messages
                     continue
                 if msg.id in getattr(self, "_bad_ad_ids", ()):
                     continue
                 if not ((msg.text or "").strip() or getattr(msg, "media", None)):
                     continue
-                    
-                raw_messages.append(msg)
+                messages.append(msg)
 
-            default_msgs = []
-            custom_msgs = []
-            for msg in raw_messages:
-                msg_text = (msg.text or "").strip()
-                if msg_text == default_text or "This is an automated advertising bot." in msg_text or "I am Free Message Bot" in msg_text:
-                    default_msgs.append(msg)
-                else:
-                    custom_msgs.append(msg)
-
-            # Rule 1: Custom message(s) set by user AND default message exists -> Remove default message(s)
-            if custom_msgs and default_msgs:
-                to_delete = [m.id for m in default_msgs]
-                self.logger.info(f"Custom ad set by user. Auto-removing default message (ID(s): {to_delete})...")
-                try:
-                    await self.client.delete_messages('me', to_delete)
-                except Exception as del_err:
-                    self.logger.warning(f"Error deleting default ad message: {del_err}")
-                messages = custom_msgs
-                messages.reverse()
-                return messages
-
-            # Rule 2: No custom messages AND no default message exists -> Set default message
-            if not custom_msgs and not default_msgs:
-                self.logger.info("No ad message set by user. Setting default message in Saved Messages...")
-                try:
-                    new_def_msg = await self.client.send_message('me', DEFAULT_AD_MESSAGE)
-                    messages = [new_def_msg]
-                    return messages
-                except Exception as send_err:
-                    self.logger.error(f"Error setting default ad message: {send_err}")
-                    return []
-
-            # Rule 3: Returning existing active messages
-            messages = custom_msgs if custom_msgs else default_msgs
             messages.reverse()
             return messages
         except Exception as e:
@@ -2003,10 +1961,9 @@ class UserSender:
                 self._last_send_outcome = "skipped"
                 return (False, False, 0)
 
-            # Get daily sequence number for ad
+            # Get daily sequence number for ad — preserve user's EXACT original ad text
             seq_num = await get_next_ad_sequence_number(self.user_id, self.phone)
-            from shared.utils import to_small_caps
-            orig_text = to_small_caps(message.text or "")
+            orig_text = message.text or ""
             ad_text = (orig_text + f"\n\nID = #{seq_num}") if orig_text else f"ID = #{seq_num}"
 
             # Only reuse original formatting_entities if UTF-16 length matches after transformation
@@ -2171,11 +2128,6 @@ class UserSender:
                 if not hasattr(self, "_bad_ad_ids"):
                     self._bad_ad_ids = set()
                 self._bad_ad_ids.add(message.id)
-                if err_code == "EMPTY_MESSAGE":
-                    try:
-                        await self.client.delete_messages("me", [message.id])
-                    except Exception:
-                        pass
                 asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
                 return (False, False, 0)
 
