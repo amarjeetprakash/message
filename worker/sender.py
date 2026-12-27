@@ -866,19 +866,32 @@ class UserSender:
                             await process_command(self.client, self.user_id, event.message, sender=self, actor_id=self.user_id)
                         return
 
-                    # 2. Handle New Ads (sent to Saved Messages)
-                    chat = await event.get_chat()
-                    is_saved = getattr(chat, 'is_self', False)
-                    if not is_saved:
+                    # 2. Handle New Ads (sent or forwarded directly to Saved Messages)
+                    is_saved = False
+                    me_id = getattr(self, '_my_user_id', None)
+                    if me_id is not None and event.chat_id == me_id:
+                        is_saved = True
+                    else:
                         try:
-                            me = await self.client.get_me()
-                            is_saved = event.chat_id == me.id
+                            chat = await event.get_chat()
+                            is_saved = bool(getattr(chat, 'is_self', False))
                         except Exception:
                             pass
+                        if not is_saved:
+                            try:
+                                me = await self.client.get_me()
+                                self._my_user_id = me.id
+                                is_saved = event.chat_id == me.id
+                            except Exception:
+                                pass
                     
                     if is_saved:
                         from shared.utils import is_system_or_command_message
                         if not is_system_or_command_message(event.message):
+                            if not hasattr(self, '_active_ad_ids'):
+                                self._active_ad_ids = set()
+                            if getattr(event.message, 'id', None) is not None:
+                                self._active_ad_ids.add(event.message.id)
                             self.logger.info("New ad detected in Saved Messages! Reloading ads real-time...")
                             self.ads_updated = True
                             self.wake_up_event.set()
@@ -1987,55 +2000,75 @@ class UserSender:
                 except Exception:
                     safe_entities = None
 
-            # Try sending message (with topic support & safe entity/media fallbacks)
-            try:
-                await self.client.send_message(
-                    entity=entity,
-                    message=ad_text,
-                    file=media_file,
-                    formatting_entities=safe_entities,
-                    reply_to=topic_id
-                )
-            except RPCError as send_err:
-                err_str = str(send_err).upper()
-                # 0. Formatting entity mismatch fallback — retry as plain text/media instead of failing
-                if safe_entities and ("ENTITY" in err_str or "UTF" in err_str):
-                    self.logger.warning(f"Entity offset mismatch in {chat_title}, retrying without formatting_entities...")
+            # Try forwarding directly from Saved Messages when copy_mode=False;
+            # fall back cleanly to copy send_message if forwarding is restricted or topic_id is set.
+            forwarded_ok = False
+            if not copy_mode and not topic_id:
+                try:
+                    await self.client.forward_messages(
+                        entity=entity,
+                        messages=message.id,
+                        from_peer='me',
+                    )
+                    forwarded_ok = True
+                except RPCError as fwd_err:
+                    fwd_str = str(fwd_err).upper()
+                    if any(k in fwd_str for k in ("CHAT_FORWARDS_RESTRICTED", "FORWARDS_RESTRICTED", "MESSAGE_ID_INVALID", "OPERATION ON SUCH MESSAGE")):
+                        self.logger.info(f"Forward fallback to copy send in {chat_title}: {fwd_str[:60]}")
+                    else:
+                        raise fwd_err
+
+            if not forwarded_ok:
+                # Copy send path (small-caps + ID = #seq, topic support & safe entity/media fallbacks)
+                try:
                     await self.client.send_message(
                         entity=entity,
                         message=ad_text,
                         file=media_file,
-                        formatting_entities=None,
+                        formatting_entities=safe_entities,
                         reply_to=topic_id
                     )
-                # 1. Topic closed or invalid reply_to fallback
-                elif topic_id and ("TOPIC_CLOSED" in err_str or "REPLY_MESSAGE_ID_INVALID" in err_str or "TOPIC_DELETED" in err_str):
-                    self.logger.warning(f"Topic {topic_id} closed/invalid in {chat_title}, trying fallback to main chat...")
-                    await self.client.send_message(
-                        entity=entity,
-                        message=ad_text,
-                        file=media_file,
-                        formatting_entities=safe_entities
-                    )
-                # 2. Expired media / file reference invalid retry
-                elif media_file and ("MESSAGE_ID_INVALID" in err_str or "FILE_REFERENCE_EXPIRED" in err_str or "OPERATION ON SUCH MESSAGE" in err_str):
-                    self.logger.info(f"Media reference expired, re-fetching Saved Message {message.id}...")
-                    fresh_msg = await self.client.get_messages("me", ids=message.id)
-                    fresh_file = None if (fresh_msg and fresh_msg.media and isinstance(fresh_msg.media, MessageMediaWebPage)) else getattr(fresh_msg, 'media', None)
-                    if fresh_msg and fresh_file:
+                except RPCError as send_err:
+                    err_str = str(send_err).upper()
+                    # 0. Formatting entity mismatch fallback — retry as plain text/media instead of failing
+                    if safe_entities and ("ENTITY" in err_str or "UTF" in err_str):
+                        self.logger.warning(f"Entity offset mismatch in {chat_title}, retrying without formatting_entities...")
                         await self.client.send_message(
                             entity=entity,
                             message=ad_text,
-                            file=fresh_file,
-                            formatting_entities=safe_entities,
+                            file=media_file,
+                            formatting_entities=None,
                             reply_to=topic_id
                         )
+                    # 1. Topic closed or invalid reply_to fallback
+                    elif topic_id and ("TOPIC_CLOSED" in err_str or "REPLY_MESSAGE_ID_INVALID" in err_str or "TOPIC_DELETED" in err_str):
+                        self.logger.warning(f"Topic {topic_id} closed/invalid in {chat_title}, trying fallback to main chat...")
+                        await self.client.send_message(
+                            entity=entity,
+                            message=ad_text,
+                            file=media_file,
+                            formatting_entities=safe_entities
+                        )
+                    # 2. Expired media / file reference invalid retry
+                    elif media_file and ("MESSAGE_ID_INVALID" in err_str or "FILE_REFERENCE_EXPIRED" in err_str or "OPERATION ON SUCH MESSAGE" in err_str):
+                        self.logger.info(f"Media reference expired, re-fetching Saved Message {message.id}...")
+                        fresh_msg = await self.client.get_messages("me", ids=message.id)
+                        fresh_file = None if (fresh_msg and fresh_msg.media and isinstance(fresh_msg.media, MessageMediaWebPage)) else getattr(fresh_msg, 'media', None)
+                        if fresh_msg and fresh_file:
+                            await self.client.send_message(
+                                entity=entity,
+                                message=ad_text,
+                                file=fresh_file,
+                                formatting_entities=safe_entities,
+                                reply_to=topic_id
+                            )
+                        else:
+                            raise send_err
                     else:
                         raise send_err
-                else:
-                    raise send_err
 
-            log_action = f"Sent [ID = #{seq_num}]" + (f" (Topic {topic_id})" if topic_id else "")
+            mode_tag = "Forwarded" if forwarded_ok else "Sent"
+            log_action = f"{mode_tag} [ID = #{seq_num}]" + (f" (Topic {topic_id})" if topic_id else "")
             
             self.logger.info(f"{log_action} message {message.id} to {chat_title}")
             self.adaptive_group_gap.on_success()
