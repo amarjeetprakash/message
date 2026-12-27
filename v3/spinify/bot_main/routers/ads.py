@@ -23,11 +23,15 @@ router = Router(name="ads")
 
 
 async def _active_phone(user_id: int) -> str | None:
-    cfg = await config_repo.get_user_config(user_id)
-    if cfg.get("selected_phone"):
-        return cfg["selected_phone"]
     sessions = await sessions_repo.get_user_sessions(user_id, connected_only=True)
-    return sessions[0]["phone"] if sessions else None
+    if not sessions:
+        return None
+    connected_phones = {s["phone"] for s in sessions}
+    cfg = await config_repo.get_user_config(user_id)
+    selected = cfg.get("selected_phone")
+    if selected and selected in connected_phones:
+        return selected
+    return sessions[0]["phone"]
 
 
 async def _render_ads_menu(call: CallbackQuery) -> None:
@@ -223,9 +227,7 @@ async def cb_publish(call: CallbackQuery, state: FSMContext) -> None:
 
 # ── Drafts ──────────────────────────────────────────────────────────────────
 
-@router.callback_query(F.data == "ad:drafts")
-async def cb_drafts(call: CallbackQuery) -> None:
-    await call.answer()
+async def _render_drafts(call: CallbackQuery) -> None:
     drafts = await drafts_repo.list_drafts(call.from_user.id)
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="➕ New Draft", callback_data="ad:draft_new"))
@@ -233,6 +235,12 @@ async def cb_drafts(call: CallbackQuery) -> None:
         b.row(InlineKeyboardButton(text=f"📝 {d['title'][:30]}", callback_data=f"ad:draft_view:{d['draft_id']}"))
     b.row(InlineKeyboardButton(text="⬅️ My Ads", callback_data="ad:menu"))
     await render_card(call, f"<b>📝 Ad Drafts ({len(drafts)})</b>", reply_markup=b.as_markup())
+
+
+@router.callback_query(F.data == "ad:drafts")
+async def cb_drafts(call: CallbackQuery) -> None:
+    await call.answer()
+    await _render_drafts(call)
 
 
 @router.callback_query(F.data == "ad:draft_new")
@@ -287,7 +295,7 @@ async def cb_draft_del(call: CallbackQuery) -> None:
     did = call.data.split(":")[-1]
     await drafts_repo.delete_draft(call.from_user.id, did)
     await call.answer("Draft deleted")
-    await cb_drafts(call)
+    await _render_drafts(call)
 
 
 @router.callback_query(F.data == "ad:clear_confirm")

@@ -91,6 +91,12 @@ class AccountWorker:
                 self._responder.attach(self.client)
                 await sessions_repo.reset_auth_fails(self.user_id, self.phone)
                 await sessions_repo.update_session_activity(self.user_id, self.phone)
+                # Prime dialogs once so existing supergroup peer IDs resolve cleanly without false ENTITY_NOT_FOUND
+                try:
+                    async for _ in self.client.iter_dialogs(limit=500):
+                        pass
+                except Exception as dial_exc:
+                    logger.debug(f"[{self.user_id}/{self.phone}] Dialog prime warning: {dial_exc}")
                 logger.info(f"[{self.user_id}/{self.phone}] Connected and authorized.")
                 return True
             except Exception as exc:
@@ -195,16 +201,22 @@ class AccountWorker:
             ad_msg, next_idx = select_ad_for_step(valid_ads, send_mode, msg_index)
 
             try:
+                topic_id = group.get("topic_id")
                 if copy_mode:
-                    await self.client.send_message(chat_id, ad_msg)
+                    await self.client.send_message(chat_id, ad_msg, reply_to=topic_id)
                 else:
                     try:
                         await self.client.forward_messages(chat_id, ad_msg)
                     except Exception as fwd_exc:
+                        fwd_raw = str(fwd_exc).upper()
                         fwd_mapped = map_telegram_error(fwd_exc)
-                        # Fallback to copy send if forwarding itself is disallowed/invalid for this ad
-                        if fwd_mapped["error_code"] == "MESSAGE_DELETED":
-                            await self.client.send_message(chat_id, ad_msg)
+                        # Fallback to copy send if forwarding itself is restricted or invalid for this ad/group
+                        if (
+                            fwd_mapped["error_code"] == "MESSAGE_DELETED"
+                            or "FORWARDS_RESTRICTED" in fwd_raw
+                            or "CHAT_FORWARDS_RESTRICTED" in fwd_raw
+                        ):
+                            await self.client.send_message(chat_id, ad_msg, reply_to=topic_id)
                         else:
                             raise
 

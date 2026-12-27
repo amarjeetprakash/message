@@ -54,11 +54,8 @@ async def cb_list(call: CallbackQuery, state: Optional[FSMContext] = None) -> No
     await _render_accounts_list(call)
 
 
-@router.callback_query(F.data.startswith("acct:view:"))
-async def cb_view(call: CallbackQuery) -> None:
-    await call.answer()
+async def _render_account_view(call: CallbackQuery, idx: int) -> None:
     uid = call.from_user.id
-    idx = int(call.data.split(":")[-1])
     sessions = await sessions_repo.get_user_sessions(uid, connected_only=True)
     if not (0 <= idx < len(sessions)):
         await render_card(call, "Account not found.", reply_markup=kb.accounts_kb(sessions, None))
@@ -79,6 +76,13 @@ async def cb_view(call: CallbackQuery) -> None:
         f"</blockquote>"
     )
     await render_card(call, text, reply_markup=kb.account_detail_kb(idx, bool(s.get("paused")), connected=bool(s.get("connected"))))
+
+
+@router.callback_query(F.data.startswith("acct:view:"))
+async def cb_view(call: CallbackQuery) -> None:
+    await call.answer()
+    idx = int(call.data.split(":")[-1])
+    await _render_account_view(call, idx)
 
 
 @router.callback_query(F.data.startswith("acct:add_grp:"))
@@ -112,7 +116,7 @@ async def cb_select(call: CallbackQuery) -> None:
         await call.answer("Set as active account ★")
     else:
         await call.answer("Not found", show_alert=True)
-    await cb_view(call)
+    await _render_account_view(call, idx)
 
 
 @router.callback_query(F.data.startswith("acct:toggle:"))
@@ -125,7 +129,9 @@ async def cb_toggle(call: CallbackQuery) -> None:
         new_paused = not bool(s.get("paused"))
         await sessions_repo.set_session_paused(uid, s["phone"], new_paused)
         await call.answer("Paused" if new_paused else "Resumed")
-    await cb_view(call)
+    else:
+        await call.answer("Not found", show_alert=True)
+    await _render_account_view(call, idx)
 
 
 @router.callback_query(F.data.startswith("acct:restart:"))

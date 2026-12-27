@@ -157,9 +157,7 @@ async def cb_tz_set(call: CallbackQuery) -> None:
     await _render_settings_menu(call)
 
 
-@router.callback_query(F.data == "set:autoreply")
-async def cb_autoreply(call: CallbackQuery) -> None:
-    await call.answer()
+async def _render_autoreply(call: CallbackQuery) -> None:
     cfg = await config_repo.get_user_config(call.from_user.id)
     en = bool(cfg.get("auto_reply_enabled"))
     b = InlineKeyboardBuilder()
@@ -176,11 +174,19 @@ async def cb_autoreply(call: CallbackQuery) -> None:
     )
 
 
+@router.callback_query(F.data == "set:autoreply")
+async def cb_autoreply(call: CallbackQuery) -> None:
+    await call.answer()
+    await _render_autoreply(call)
+
+
 @router.callback_query(F.data == "set:ar_tog")
 async def cb_ar_tog(call: CallbackQuery) -> None:
     cfg = await config_repo.get_user_config(call.from_user.id)
-    await config_repo.update_user_config(call.from_user.id, auto_reply_enabled=not bool(cfg.get("auto_reply_enabled")))
-    await cb_autoreply(call)
+    new_en = not bool(cfg.get("auto_reply_enabled"))
+    await config_repo.update_user_config(call.from_user.id, auto_reply_enabled=new_en)
+    await call.answer(f"Auto-Reply: {'ON' if new_en else 'OFF'}")
+    await _render_autoreply(call)
 
 
 @router.callback_query(F.data == "set:ar_edit")

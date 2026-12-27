@@ -7,6 +7,7 @@ import os
 import re
 from typing import Any, Dict, List
 
+from telethon import utils
 from telethon.tl.functions.messages import CheckChatInviteRequest, GetDialogFiltersRequest, ImportChatInviteRequest
 from telethon.tl.functions.photos import UploadProfilePhotoRequest
 from telethon.tl.functions.channels import JoinChannelRequest
@@ -149,7 +150,7 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
 
                 ads = await collect_saved_ads(client, user_id, phone)
                 await logs_repo.log_event("account", f"Saved ad updated ({len(ads)} total)", user_id=user_id, phone=phone)
-                await actions_repo.complete(aid, f"Ad saved to Saved Messages ({len(ads)} total).")
+                await _finish(aid, user_id, atype, f"Ad saved to Saved Messages ({len(ads)} total).")
             finally:
                 if media_path and os.path.exists(media_path):
                     try:
@@ -165,7 +166,7 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
                 return
             await client.delete_messages("me", [msg_id])
             ads = await collect_saved_ads(client, user_id, phone)
-            await actions_repo.complete(aid, f"Removed ad #{msg_id}. {len(ads)} left.")
+            await _finish(aid, user_id, atype, f"Removed ad #{msg_id}. {len(ads)} left.")
             return
 
         if atype == "clear_ads":
@@ -173,7 +174,7 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
             if del_ids:
                 await client.delete_messages("me", del_ids)
             await actions_repo.save_ads_cache(user_id, phone, [])
-            await actions_repo.complete(aid, f"Cleared {len(del_ids)} ad(s) from Saved Messages.")
+            await _finish(aid, user_id, atype, f"Cleared {len(del_ids)} ad(s) from Saved Messages.")
             return
 
         if atype in ("addgroup", "import_groups"):
@@ -196,9 +197,10 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
                         continue
                     title = getattr(entity, "title", None) or getattr(entity, "username", str(entity.id))
                     username = getattr(entity, "username", None)
+                    peer_id = int(utils.get_peer_id(entity))
                     ok, _, _ = await groups_repo.add_group(
                         user_id=user_id,
-                        chat_id=int(entity.id),
+                        chat_id=peer_id,
                         chat_title=title,
                         account_phone=phone,
                         username=username,
@@ -282,7 +284,7 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
             try:
                 uploaded = await client.upload_file(str(safe))
                 await client(UploadProfilePhotoRequest(file=uploaded))
-                await actions_repo.complete(aid, "Profile photo updated successfully.")
+                await _finish(aid, user_id, atype, "Profile photo updated successfully.")
             finally:
                 try:
                     os.remove(safe)
@@ -296,7 +298,7 @@ async def _execute_one(client, user_id: int, phone: str, action: Dict[str, Any],
             if del_ids:
                 await client.delete_messages("me", del_ids)
             await actions_repo.save_ads_cache(user_id, phone, [])
-            await actions_repo.complete(aid, f"Wiped {g_del} group(s) and {len(del_ids)} ad(s).")
+            await _finish(aid, user_id, atype, f"Wiped {g_del} group(s) and {len(del_ids)} ad(s).")
             return
 
         if atype == "restart":

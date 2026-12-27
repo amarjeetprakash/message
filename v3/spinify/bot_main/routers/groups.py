@@ -22,11 +22,15 @@ _PAGE = 8
 
 
 async def _active_phone(user_id: int) -> str | None:
-    cfg = await config_repo.get_user_config(user_id)
-    if cfg.get("selected_phone"):
-        return cfg["selected_phone"]
     sessions = await sessions_repo.get_user_sessions(user_id, connected_only=True)
-    return sessions[0]["phone"] if sessions else None
+    if not sessions:
+        return None
+    connected_phones = {s["phone"] for s in sessions}
+    cfg = await config_repo.get_user_config(user_id)
+    selected = cfg.get("selected_phone")
+    if selected and selected in connected_phones:
+        return selected
+    return sessions[0]["phone"]
 
 
 async def _render_groups_menu(call: CallbackQuery) -> None:
@@ -95,10 +99,7 @@ async def cb_list(call: CallbackQuery) -> None:
     await render_card(call, text, reply_markup=b.as_markup())
 
 
-@router.callback_query(F.data.startswith("grp:view:"))
-async def cb_view(call: CallbackQuery) -> None:
-    await call.answer()
-    chat_id = int(call.data.split(":")[-1])
+async def _render_group_detail(call: CallbackQuery, chat_id: int) -> None:
     g = await groups_repo.get_group(call.from_user.id, chat_id)
     if not g:
         await render_card(call, "Group not found.", reply_markup=kb.groups_menu_kb())
@@ -123,6 +124,13 @@ async def cb_view(call: CallbackQuery) -> None:
     await render_card(call, text, reply_markup=markup)
 
 
+@router.callback_query(F.data.startswith("grp:view:"))
+async def cb_view(call: CallbackQuery) -> None:
+    await call.answer()
+    chat_id = int(call.data.split(":")[-1])
+    await _render_group_detail(call, chat_id)
+
+
 @router.callback_query(F.data.startswith("grp:tog:"))
 async def cb_toggle(call: CallbackQuery) -> None:
     chat_id = int(call.data.split(":")[-1])
@@ -130,7 +138,9 @@ async def cb_toggle(call: CallbackQuery) -> None:
     if g:
         await groups_repo.toggle_group(call.from_user.id, chat_id, not bool(g.get("enabled", True)))
         await call.answer("Updated!")
-    await cb_view(call)
+    else:
+        await call.answer("Group not found", show_alert=True)
+    await _render_group_detail(call, chat_id)
 
 
 @router.callback_query(F.data.startswith("grp:del:"))

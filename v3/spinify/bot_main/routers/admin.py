@@ -137,12 +137,7 @@ async def msg_grant_days(message: Message, state: FSMContext) -> None:
 
 
 @router.callback_query(F.data.startswith("adm:payments:"))
-async def cb_payments(call: CallbackQuery) -> None:
-    if not _guard(call.from_user.id):
-        return
-    await call.answer()
-    _, _, status, page_s = call.data.split(":")
-    page = int(page_s)
+async def _render_payments(call: CallbackQuery, status: str = "pending", page: int = 0) -> None:
     total, rows = await payments_repo.list_payments(status=status, skip=page * 6, limit=6)
     b = InlineKeyboardBuilder()
     b.row(
@@ -172,6 +167,14 @@ async def cb_payments(call: CallbackQuery) -> None:
     await render_card(call, f"<b>💰 Payments — {status} ({total})</b>\n\n" + ("\n".join(lines) or "<i>Empty</i>"), reply_markup=b.as_markup())
 
 
+async def cb_payments(call: CallbackQuery) -> None:
+    if not _guard(call.from_user.id):
+        return
+    await call.answer()
+    _, _, status, page_s = call.data.split(":")
+    await _render_payments(call, status=status, page=int(page_s))
+
+
 @router.callback_query(F.data.startswith("adm:pay_ok:"))
 async def cb_pay_ok(call: CallbackQuery) -> None:
     if not _guard(call.from_user.id):
@@ -181,8 +184,7 @@ async def cb_pay_ok(call: CallbackQuery) -> None:
     if ok and rec:
         await notify_user(int(rec["user_id"]), f"🎉 <b>Payment Verified!</b>\nOrder <code>{rid}</code> approved (+{rec['days']} days added).")
     await call.answer(msg, show_alert=True)
-    call.data = "adm:payments:pending:0"
-    await cb_payments(call)
+    await _render_payments(call, status="pending", page=0)
 
 
 @router.callback_query(F.data.startswith("adm:pay_no:"))
@@ -194,8 +196,7 @@ async def cb_pay_no(call: CallbackQuery) -> None:
     if ok and rec:
         await notify_user(int(rec["user_id"]), f"❌ Payment <code>{rid}</code> could not be verified. Contact support if needed.")
     await call.answer(msg, show_alert=True)
-    call.data = "adm:payments:pending:0"
-    await cb_payments(call)
+    await _render_payments(call, status="pending", page=0)
 
 
 @router.callback_query(F.data.startswith("adm:subs:"))
@@ -227,11 +228,7 @@ async def cb_subs(call: CallbackQuery) -> None:
     await render_card(call, f"<b>💎 Subscriptions — {ftype} ({total})</b>\n\n" + ("\n".join(lines) or "<i>None</i>"), reply_markup=b.as_markup())
 
 
-@router.callback_query(F.data == "adm:codes")
-async def cb_codes(call: CallbackQuery) -> None:
-    if not _guard(call.from_user.id):
-        return
-    await call.answer()
+async def _render_codes(call: CallbackQuery) -> None:
     total, rows = await plans_repo.list_redeem_codes("unused", limit=8)
     b = InlineKeyboardBuilder()
     s = get_settings()
@@ -242,6 +239,14 @@ async def cb_codes(call: CallbackQuery) -> None:
     await render_card(call, f"<b>🎟 Unused Promo Codes ({total})</b>\n\n" + ("\n".join(lines) or "<i>None</i>"), reply_markup=b.as_markup())
 
 
+@router.callback_query(F.data == "adm:codes")
+async def cb_codes(call: CallbackQuery) -> None:
+    if not _guard(call.from_user.id):
+        return
+    await call.answer()
+    await _render_codes(call)
+
+
 @router.callback_query(F.data.startswith("adm:gen_code:"))
 async def cb_gen_code(call: CallbackQuery) -> None:
     if not _guard(call.from_user.id):
@@ -249,7 +254,7 @@ async def cb_gen_code(call: CallbackQuery) -> None:
     pkey = call.data.split(":")[-1]
     doc = await plans_repo.generate_redeem_code(pkey)
     await call.answer(f"Created {doc['code']}", show_alert=True)
-    await cb_codes(call)
+    await _render_codes(call)
 
 
 @router.callback_query(F.data.startswith("adm:tickets:"))
@@ -454,11 +459,7 @@ async def cmd_setgrouplimit(message: Message, command: CommandObject) -> None:
     await message.answer(f"✅ Group limits updated for <b>all users</b>: {summary}")
 
 
-@router.callback_query(F.data == "adm:global")
-async def cb_global(call: CallbackQuery) -> None:
-    if not _guard(call.from_user.id):
-        return
-    await call.answer()
+async def _render_global(call: CallbackQuery) -> None:
     g = await config_repo.get_global_settings()
     prem_cap, free_cap = await config_repo.get_effective_group_limits()
     b = InlineKeyboardBuilder()
@@ -483,13 +484,23 @@ async def cb_global(call: CallbackQuery) -> None:
     )
 
 
+@router.callback_query(F.data == "adm:global")
+async def cb_global(call: CallbackQuery) -> None:
+    if not _guard(call.from_user.id):
+        return
+    await call.answer()
+    await _render_global(call)
+
+
 @router.callback_query(F.data == "adm:g_maint")
 async def cb_g_maint(call: CallbackQuery) -> None:
     if not _guard(call.from_user.id):
         return
     g = await config_repo.get_global_settings()
-    await config_repo.update_global_settings(maintenance_mode=not bool(g.get("maintenance_mode")))
-    await cb_global(call)
+    new_val = not bool(g.get("maintenance_mode"))
+    await config_repo.update_global_settings(maintenance_mode=new_val)
+    await call.answer(f"Maintenance: {'ON' if new_val else 'OFF'}")
+    await _render_global(call)
 
 
 @router.callback_query(F.data == "adm:g_night")
@@ -500,7 +511,8 @@ async def cb_g_night(call: CallbackQuery) -> None:
     order = ["auto", "on", "off"]
     nxt = order[(order.index(g.get("night_mode_force", "auto")) + 1) % 3]
     await config_repo.update_global_settings(night_mode_force=nxt)
-    await cb_global(call)
+    await call.answer(f"Night mode: {nxt}")
+    await _render_global(call)
 
 
 @router.callback_query(F.data == "adm:system")

@@ -17,8 +17,11 @@ _SMALL_CAPS = {
 }
 
 _SYSTEM_PREFIXES = (
-    "/start", ".", "🤖", "📊", "✅ spinify", "spinify ads",
+    "/start",
     "group message scheduler",
+    "saved messages summary",
+    "health check report",
+    "send check report",
 )
 
 
