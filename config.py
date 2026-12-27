@@ -87,17 +87,17 @@ LOG_CHANNEL_URL = os.getenv("LOG_CHANNEL_URL", "https://t.me/spinifylogs")
 
 DEFAULT_AUTO_JOIN_GROUP = os.getenv("DEFAULT_AUTO_JOIN_GROUP", "https://t.me/SpinifySupport")
 DEFAULT_AUTO_JOIN_USERNAME = os.getenv("DEFAULT_AUTO_JOIN_USERNAME", "SpinifySupport")
-DEFAULT_AD_MESSAGE = os.getenv("DEFAULT_AD_MESSAGE", "🚀 Sᴘɪɴɪꜰʏ Aᴅꜱ — 100% Fʀᴇᴇ!\n\n🤖 Uɴʟɪᴍɪᴛᴇᴅ Bᴏᴛꜱ | Aᴜᴛᴏ Rᴇᴘʟʏ & Lᴇᴀᴠᴇ ⚡ Aᴜᴛᴏ Fᴏʀᴡᴀʀᴅɪɴɢ | Cᴜꜱᴛᴏᴍ Dᴇʟᴀʏꜱ\n\n🔥 Aᴜᴛᴏᴍᴀᴛᴇ Yᴏᴜʀ Tᴇʟᴇɢʀᴀᴍ Aᴅꜱ!\n\n📩 Gᴇᴛ Sᴛᴀʀᴛᴇᴅ — Cʜᴇᴄᴋ Mʏ Bɪᴏ!")
+DEFAULT_AD_MESSAGE = os.getenv("DEFAULT_AD_MESSAGE", "")
 
 
 
 
 # ============== Scheduling Rules ==============
 MAX_GROUPS_PER_USER = _safe_int(os.getenv("MAX_GROUPS_PER_USER", "100"))
-GROUP_GAP_SECONDS = _safe_int(os.getenv("GROUP_GAP_SECONDS", "25"))           # 25 seconds (Balanced speed boost)
-MESSAGE_GAP_SECONDS = _safe_int(os.getenv("MESSAGE_GAP_SECONDS", "120"))        # 2 minutes
-MIN_INTERVAL_MINUTES = _safe_int(os.getenv("MIN_INTERVAL_MINUTES", "15"))       # Minimum user interval
-DEFAULT_INTERVAL_MINUTES = _safe_int(os.getenv("DEFAULT_INTERVAL_MINUTES", "15"))   # Default interval
+GROUP_GAP_SECONDS = _safe_int(os.getenv("GROUP_GAP_SECONDS", "18"))           # 18 seconds (Enhanced safe speed)
+MESSAGE_GAP_SECONDS = _safe_int(os.getenv("MESSAGE_GAP_SECONDS", "60"))         # 60 seconds (Enhanced gap)
+MIN_INTERVAL_MINUTES = _safe_int(os.getenv("MIN_INTERVAL_MINUTES", "10"))       # Minimum user interval
+DEFAULT_INTERVAL_MINUTES = _safe_int(os.getenv("DEFAULT_INTERVAL_MINUTES", "12"))   # Default interval
 
 # ============== Night Mode (IST) ==============
 NIGHT_MODE_START_HOUR = 0       # 00:00 IST

@@ -108,11 +108,7 @@ class Settings(BaseModel):
     log_channel_url: str = "https://t.me/spinifylogs"
     default_auto_join_group: str = "https://t.me/SpinifySupport"
     default_auto_join_username: str = "SpinifySupport"
-    default_ad_message: str = (
-        "🚀 Sᴘɪɴɪꜰʏ Aᴅꜱ — Automated Telegram Advertising\n\n"
-        "🤖 Multi-Account | Smart Anti-Ban | Analytics\n"
-        "📩 Get Started — Check My Bio!"
-    )
+    default_ad_message: str = ""
 
     # Payments (UPI manual reference + optional Razorpay)
     payment_upi_id: str = ""
@@ -128,11 +124,11 @@ class Settings(BaseModel):
     # Scheduling rules
     max_groups_per_user: int = 100
     free_max_groups: int = 10
-    group_gap_seconds: int = 25
-    message_gap_seconds: int = 120
-    min_interval_minutes: int = 15
-    default_interval_minutes: int = 15
-    free_interval_minutes: int = 20
+    group_gap_seconds: int = 18
+    message_gap_seconds: int = 60
+    min_interval_minutes: int = 10
+    default_interval_minutes: int = 12
+    free_interval_minutes: int = 15
     send_jitter_min: float = 0.8
     send_jitter_max: float = 1.25
 
@@ -241,10 +237,10 @@ def _load_settings_from_env() -> Settings:
         referral_upgrade_bonus_days=_int_env("REFERRAL_UPGRADE_BONUS_DAYS", 3),
         max_groups_per_user=_int_env("MAX_GROUPS_PER_USER", 100),
         free_max_groups=_int_env("FREE_MAX_GROUPS", 10),
-        group_gap_seconds=max(5, _int_env("GROUP_GAP_SECONDS", 25)),
-        message_gap_seconds=max(15, _int_env("MESSAGE_GAP_SECONDS", 120)),
-        min_interval_minutes=max(5, _int_env("MIN_INTERVAL_MINUTES", 15)),
-        default_interval_minutes=max(5, _int_env("DEFAULT_INTERVAL_MINUTES", 15)),
+        group_gap_seconds=max(5, _int_env("GROUP_GAP_SECONDS", 18)),
+        message_gap_seconds=max(15, _int_env("MESSAGE_GAP_SECONDS", 60)),
+        min_interval_minutes=max(5, _int_env("MIN_INTERVAL_MINUTES", 10)),
+        default_interval_minutes=max(5, _int_env("DEFAULT_INTERVAL_MINUTES", 12)),
         free_interval_minutes=max(10, _int_env("FREE_INTERVAL_MINUTES", 20)),
         night_mode_start_hour=_int_env("NIGHT_MODE_START_HOUR", 0) % 24,
         night_mode_end_hour=_int_env("NIGHT_MODE_END_HOUR", 6) % 24,

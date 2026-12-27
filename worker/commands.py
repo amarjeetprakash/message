@@ -363,7 +363,7 @@ async def handle_status(client: TelegramClient, user_id: int, message, text: str
     from core.config import DEFAULT_INTERVAL_MINUTES
     from models.plan import is_plan_active
     is_premium = await is_plan_active(target_user_id)
-    interval = 20 if not is_premium else config.get("interval_min", DEFAULT_INTERVAL_MINUTES)
+    interval = 15 if not is_premium else config.get("interval_min", DEFAULT_INTERVAL_MINUTES)
     
     # Setting indicators
     send_mode = config.get("send_mode", "sequential").title()
@@ -1353,10 +1353,9 @@ async def handle_responder(client: TelegramClient, user_id: int, message, text: 
         current = "ON" if config.get("auto_reply_enabled", False) else "OFF"
         
         if is_premium:
-            current_msg = config.get('auto_reply_text', '')
+            current_msg = config.get('auto_reply_text', '') or 'Not set'
         else:
-            from core.config import DEFAULT_AD_MESSAGE
-            current_msg = DEFAULT_AD_MESSAGE
+            current_msg = 'Disabled (No default ad message)'
             
         await reply_to_command(client, message,
             f"➤ Auto-Responder: {current}\n\n"
@@ -1379,17 +1378,11 @@ async def handle_responder(client: TelegramClient, user_id: int, message, text: 
     else:
         # Set message
         if not is_premium:
-            from core.config import DEFAULT_AD_MESSAGE
             await reply_to_command(client, message, 
                 "⚠️ *Custom Auto-Responder is a Premium Feature!*\n\n"
-                "As a Free User, your auto-responder will use the default advertising message:\n"
-                f"\"{DEFAULT_AD_MESSAGE}\"\n\n"
-                "Upgrade to Premium to customize this message!"
+                "Default ad message has been removed. Upgrade to Premium to set a custom auto-reply message."
             )
-
-
-            # Enable it anyway, but don't set custom message
-            await update_user_config(user_id, auto_reply_enabled=True)
+            await update_user_config(user_id, auto_reply_enabled=False)
         else:
             await update_user_config(user_id, auto_reply_text=val, auto_reply_enabled=True)
             await reply_to_command(client, message, 

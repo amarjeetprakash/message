@@ -1120,10 +1120,9 @@ class UserSender:
                 self.responder_cache = {k: v for k, v in self.responder_cache.items() if now - v < 14400}
             
             is_premium = await self._cached_is_plan_active()
-            if is_premium:
-                reply_text = config.get("auto_reply_text", "Hello! Thanks for your message.")
-            else:
-                reply_text = DEFAULT_AD_MESSAGE
+            reply_text = (config.get("auto_reply_text") or "").strip() if is_premium else (DEFAULT_AD_MESSAGE or "").strip()
+            if not reply_text:
+                return
 
             self.logger.info(f"Sending auto-reply to {sender_id}")
             await event.reply(reply_text)
@@ -1289,7 +1288,7 @@ class UserSender:
                 if not is_premium:
                     copy_mode = False
                     shuffle_mode = False
-                    interval_minutes = 20
+                    interval_minutes = 15
                     send_mode = "sequential"
                     group_gap = GROUP_GAP_SECONDS
                     msg_gap = MESSAGE_GAP_SECONDS
@@ -1520,9 +1519,9 @@ class UserSender:
                         health_success += 1
                         self.message_counter += 1
                         
-                        # Organic Stealth Rest Break: take a natural 60-90s pause every 25 sends
-                        if self.message_counter > 0 and self.message_counter % 25 == 0:
-                            rest_s = random.randint(60, 90)
+                        # Organic Stealth Rest Break: take a natural 30-50s pause every 30 sends
+                        if self.message_counter > 0 and self.message_counter % 30 == 0:
+                            rest_s = random.randint(30, 50)
                             self.logger.info(f"☕ Organic rest break ({rest_s}s) after {self.message_counter} total sends...")
                             await self.update_status(f"Coffee Break ({rest_s}s)")
                             await asyncio.sleep(rest_s)
@@ -1568,9 +1567,9 @@ class UserSender:
                 await update_progress_msg(total_tasks, completed=True)
                 
                 # 6. Cycle complete — metrics and report
-                # Enforce fixed 20 min interval for free users (slowed 2.5x in Night Mode)
+                # Enforce fixed 15 min interval for free users (slowed in Night Mode / shoulder hours)
                 if not is_premium:
-                    actual_interval = int(round(20 * night_mult))
+                    actual_interval = int(round(15 * night_mult))
                 else:
                     actual_interval = int(round(max(interval_minutes, MIN_INTERVAL_MINUTES) * night_mult))
                 cycle_duration = (datetime.utcnow() - self._cycle_start_time).total_seconds()
