@@ -15,7 +15,6 @@ from telethon.errors import (
     InputUserDeactivatedError,
     InviteHashExpiredError,
     PeerFloodError,
-    RPCError,
     SessionRevokedError,
     UserBannedInChannelError,
     UsernameInvalidError,
@@ -29,13 +28,21 @@ _GROUP_LEVEL_MARKERS = (
     "TOPIC_CLOSED",
     "DISCUSSION_GROUP_REQUIRED",
     "CHAT_WRITE_FORBIDDEN",
+    "CHAT_SEND_",
+    "CHAT_RESTRICTED",
     "CHANNEL_PRIVATE",
     "USER_BANNED_IN_CHANNEL",
+    "USER_NOT_PARTICIPANT",
+    "USER_KICKED",
+    "NOT_JOINED",
+    "PAID_MESSAGE_REQUIRED",
+    "ALLOW_PAYMENT_REQUIRED",
     "CHAT_ADMIN_REQUIRED",
     "INVITE_HASH_EXPIRED",
     "USERNAME_NOT_OCCUPIED",
     "USERNAME_INVALID",
     "CHANNEL_INVALID",
+    "FORBIDDEN",
     "NO PERMISSION",
     "DEAD OR INVALID",
     "SLOWMODE_WAIT",
@@ -47,15 +54,17 @@ _FIX_HINTS: Dict[str, str] = {
     "PEER_FLOOD": "Account paused for 2h. Check @SpamBot or slow down intervals.",
     "SESSION_INVALID": "Reconnect this account via the Login Bot.",
     "ACCOUNT_DEACTIVATED": "Account banned/deleted by Telegram — remove session.",
-    "LINK_INVALID": "Group link expired/invalid — auto-removed after repeated fails.",
-    "PERMISSION_DENIED": "Muted/banned in group — auto-removed after repeated fails.",
+    "LINK_INVALID": "Group link expired/invalid — auto-removed immediately.",
+    "PERMISSION_DENIED": "Muted/banned in group — auto-removed immediately.",
     "ENTITY_NOT_FOUND": "Unresolvable entity (deleted/not joined) — auto-removed.",
-    "SLOWMODE_WAIT": "Group slow-mode enabled — increase group gap if frequent.",
-    "TOPIC_CLOSED": "Forum topic is closed — auto-removed after repeated fails.",
+    "NOT_JOINED": "Account kicked or not a member — auto-removed immediately.",
+    "PAID_MESSAGE_REQUIRED": "Group requires paid stars — auto-removed immediately.",
+    "SLOWMODE_WAIT": "Group slow-mode enabled — skipped safely.",
+    "TOPIC_CLOSED": "Forum topic is closed/deleted — auto-removed immediately.",
     "DISCUSSION_GROUP_REQUIRED": "Channel requires joining discussion group — auto-removed.",
     "MESSAGE_DELETED": "Ad deleted or unforwardable — skipped without harming groups.",
     "EMPTY_MESSAGE": "Empty ad message skipped automatically — check Saved Messages.",
-    "FORBIDDEN": "Posting forbidden (muted/restricted) — auto-removed after repeated fails.",
+    "FORBIDDEN": "Muted, banned, or restricted in group — auto-removed immediately.",
 }
 
 
@@ -113,15 +122,32 @@ def map_telegram_error(exc: Exception) -> Dict[str, Any]:
     if "SPECIFIED MESSAGE ID IS INVALID" in raw or "MESSAGE_ID_INVALID" in raw or "FILE_REFERENCE_EXPIRED" in raw:
         return _pack("MESSAGE_DELETED", "Ad message deleted, unforwardable, or media reference expired.", "error", False)
 
-    if "TOPIC_CLOSED" in raw:
-        return _pack("TOPIC_CLOSED", "Group forum topic is closed.", "warning", False)
+    if any(m in raw for m in ("ALLOW_PAYMENT_REQUIRED", "PAID_MESSAGE")):
+        return _pack("PAID_MESSAGE_REQUIRED", "Group requires payment/stars to post.", "warning", False)
+
+    if any(m in raw for m in ("USER_NOT_PARTICIPANT", "USER_KICKED", "CHAT_GUEST_SEND_FORBIDDEN")):
+        return _pack("NOT_JOINED", "Account kicked or not a member of this group.", "warning", False)
+
+    if "TOPIC_CLOSED" in raw or "TOPIC_DELETED" in raw:
+        return _pack("TOPIC_CLOSED", "Group forum topic is closed or deleted.", "warning", False)
 
     if "SLOWMODE_WAIT" in raw:
         return _pack("SLOWMODE_WAIT", "Group slow mode is active.", "warning", True)
 
-    if isinstance(exc, RPCError):
-        if "403" in raw or "FORBIDDEN" in raw:
-            return _pack("FORBIDDEN", "Action forbidden (muted or restricted).", "warning", False)
+    if any(m in raw for m in (
+        "CHAT_RESTRICTED",
+        "CHAT_SEND_PLAIN_FORBIDDEN",
+        "CHAT_SEND_MEDIA_FORBIDDEN",
+        "CHAT_SEND_PHOTOS_FORBIDDEN",
+        "CHAT_SEND_VIDEOS_FORBIDDEN",
+        "CHAT_SEND_GIFS_FORBIDDEN",
+        "CHAT_SEND_DOCS_FORBIDDEN",
+        "CHAT_SEND_STICKERS_FORBIDDEN",
+        "CHAT_SEND_INLINE_FORBIDDEN",
+        "403",
+        "FORBIDDEN",
+    )):
+        return _pack("FORBIDDEN", "Action forbidden (muted, banned, or restricted).", "warning", False)
 
     return _pack(type(exc).__name__.upper(), str(exc)[:140] or "Unknown error", "error", True)
 

@@ -113,10 +113,43 @@ def map_telegram_error(e: Exception) -> dict:
                 "severity": "error",
                 "retryable": False
             }
-        if "403" in error_str or "FORBIDDEN" in error_str:
+        if any(m in error_str for m in ("ALLOW_PAYMENT_REQUIRED", "PAID_MESSAGE")):
+            return {
+                "error_code": "PAID_MESSAGE_REQUIRED",
+                "display_message": "Group requires paid stars/payment to send messages.",
+                "severity": "warning",
+                "retryable": False
+            }
+        if any(m in error_str for m in ("USER_NOT_PARTICIPANT", "USER_KICKED", "CHAT_GUEST_SEND_FORBIDDEN")):
+            return {
+                "error_code": "NOT_JOINED",
+                "display_message": "Account is not a member or was kicked from this group.",
+                "severity": "warning",
+                "retryable": False
+            }
+        if any(m in error_str for m in (
+            "CHAT_RESTRICTED",
+            "CHAT_SEND_PLAIN_FORBIDDEN",
+            "CHAT_SEND_MEDIA_FORBIDDEN",
+            "CHAT_SEND_PHOTOS_FORBIDDEN",
+            "CHAT_SEND_VIDEOS_FORBIDDEN",
+            "CHAT_SEND_GIFS_FORBIDDEN",
+            "CHAT_SEND_DOCS_FORBIDDEN",
+            "CHAT_SEND_STICKERS_FORBIDDEN",
+            "CHAT_SEND_INLINE_FORBIDDEN",
+            "403",
+            "FORBIDDEN",
+        )):
             return {
                 "error_code": "FORBIDDEN",
-                "display_message": "Action forbidden (likely muted).",
+                "display_message": "Action forbidden (muted, banned, or restricted in group).",
+                "severity": "warning",
+                "retryable": False
+            }
+        if "TOPIC_DELETED" in error_str or "TOPIC_CLOSED" in error_str:
+            return {
+                "error_code": "TOPIC_CLOSED",
+                "display_message": "Group topic is closed or deleted.",
                 "severity": "warning",
                 "retryable": False
             }

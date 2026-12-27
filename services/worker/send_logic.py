@@ -254,10 +254,19 @@ async def send_message_to_group(
             await log_job_event(job_id, user_id, phone, group_id, message_id, "failed", disp_msg)
             return ("deactivated", 0)
             
-        elif err_code in ["TOPIC_CLOSED", "DISCUSSION_GROUP_REQUIRED", "LINK_INVALID", "PERMISSION_DENIED", "ENTITY_NOT_FOUND"]:
+        elif err_code in (
+            "FORBIDDEN",
+            "TOPIC_CLOSED",
+            "DISCUSSION_GROUP_REQUIRED",
+            "LINK_INVALID",
+            "PERMISSION_DENIED",
+            "ENTITY_NOT_FOUND",
+            "NOT_JOINED",
+            "PAID_MESSAGE_REQUIRED",
+        ):
             logger.warning(f"🗑 Auto-removing group {group_id}: {disp_msg} ({err_code})")
             asyncio.create_task(remove_group(user_id, group_id))
-            await log_job_event(job_id, user_id, phone, group_id, message_id, "removed", disp_msg)
+            await log_job_event(job_id, user_id, phone, group_id, message_id, "removed", f"{err_code}: {disp_msg}")
             return ("removed", 0)
 
         elif err_code in ["MESSAGE_DELETED", "EMPTY_MESSAGE", "SLOWMODE"]:

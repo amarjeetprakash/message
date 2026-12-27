@@ -1921,10 +1921,19 @@ class UserSender:
                 self.running = False
                 return (False, False, 0)
                 
-            elif err_code in ["TOPIC_CLOSED", "DISCUSSION_GROUP_REQUIRED", "LINK_INVALID", "PERMISSION_DENIED", "ENTITY_NOT_FOUND"]:
+            elif err_code in (
+                "FORBIDDEN",
+                "TOPIC_CLOSED",
+                "DISCUSSION_GROUP_REQUIRED",
+                "LINK_INVALID",
+                "PERMISSION_DENIED",
+                "ENTITY_NOT_FOUND",
+                "NOT_JOINED",
+                "PAID_MESSAGE_REQUIRED",
+            ):
                 self.logger.warning(f"🗑 Auto-removing group {chat_title}: {disp_msg} ({err_code})")
                 asyncio.create_task(remove_group(self.user_id, chat_id))
-                asyncio.create_task(self.log_send(chat_id, message.id, "removed", disp_msg))
+                asyncio.create_task(self.log_send(chat_id, message.id, "removed", f"{err_code}: {disp_msg}"))
                 return (False, False, 0)
 
             elif err_code in ["MESSAGE_DELETED", "EMPTY_MESSAGE"]:

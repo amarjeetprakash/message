@@ -160,7 +160,7 @@ async def clear_all_groups(user_id: int, phone: Optional[str] = None) -> int:
     return res.deleted_count
 
 
-AUTO_REMOVE_FAIL_THRESHOLD = 3
+AUTO_REMOVE_FAIL_THRESHOLD = 1  # Remove muted/banned/dead groups immediately so they never repeat
 
 
 async def mark_group_failing(

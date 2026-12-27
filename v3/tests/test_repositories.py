@@ -225,12 +225,9 @@ async def test_group_failure_classification_preserves_account_pauses():
     re_enabled = await groups.resume_account_paused_groups(5, phone="+111")
     assert re_enabled == 1
 
-    scope2 = await groups.mark_group_failing(5, -1001, "PERMISSION_DENIED", phone="+111")
-    assert scope2 == "group"
-    scope3 = await groups.mark_group_failing(5, -1001, "TOPIC_CLOSED", phone="+111")
-    assert scope3 == "group"
-    scope4 = await groups.mark_group_failing(5, -1001, "DISCUSSION_GROUP_REQUIRED", phone="+111")
-    assert scope4 == "removed"
+    # Permanent group-level failure (mute/ban/permission) removes immediately so it never repeats
+    scope2 = await groups.mark_group_failing(5, -1001, "FORBIDDEN", phone="+111")
+    assert scope2 == "removed"
     assert await groups.get_group(5, -1001, phone="+111") is None
 
 
