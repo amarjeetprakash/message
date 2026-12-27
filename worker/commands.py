@@ -203,6 +203,12 @@ async def _legacy_process_command_disabled(client: TelegramClient, user_id: int,
         elif cmd == ".addfolder":
             await handle_addfolder(client, user_id, message, text)
             return True
+        elif cmd == ".tag":
+            await handle_tag_remove(client, user_id, message)
+            return True
+        elif cmd == ".tags":
+            await handle_tags_apply(client, user_id, message)
+            return True
     except Exception as e:
         logger.error(f"[User {user_id}] Command error: {e}")
         await reply_to_command(client, message, f"Error: {str(e)}")
@@ -1552,6 +1558,121 @@ async def handle_checkbrand(client: TelegramClient, user_id: int, message, text:
         
     except Exception as e:
         await reply_to_command(client, message, f"❌ Error enforcing branding for User {target_id}: {str(e)}")
+
+async def handle_tag_remove(client: TelegramClient, user_id: int, message):
+    """
+    .tag (owner-only): Remove bot username/branding tag from profile name & bio
+    ONLY for accounts whose user has target groups.
+    """
+    from telethon.tl.functions.account import UpdateProfileRequest
+    from telethon.tl.functions.users import GetFullUserRequest
+
+    group_count = await get_group_count(user_id)
+    if group_count <= 0:
+        await reply_to_command(client, message, f"⚪ Skipped `{user_id}` — user is not in any groups.")
+        return
+
+    brand_name_suffixes = (
+        "Bʏ @PhiloBots", "Bʏ @SpinifyAdsBot", "Bʏ @SpinifyAd", "Bʏ @automessageschedulerBot",
+        "BY @PhiloBots", "BY @SpinifyAdsBot", "BY @SpinifyAd", "BY @automessageschedulerBot",
+        "By @PhiloBots", "By @SpinifyAdsBot", "By @SpinifyAd", "By @automessageschedulerBot",
+        "◕ @PhiloBots", "◕ @SpinifyAdsBot", "◕ @automessageschedulerBot",
+        "ϟ @PhiloBots", "ϟ @SpinifyAdsBot", "ϟ @automessageschedulerBot",
+        "ϟ Vɪᴀ @SpinifyAdsBot", "ϟ Vɪᴀ @PhiloBots", "ϟ Vɪᴀ @automessageschedulerBot",
+        "Vɪᴀ @SpinifyAdsBot", "Vɪᴀ @PhiloBots", "Vɪᴀ @automessageschedulerBot",
+        "Via @SpinifyAdsBot", "Via @PhiloBots", "Via @automessageschedulerBot",
+    )
+    brand_bio_strings = (
+        "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots",
+        "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAdsBot • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots",
+        "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ ʙʏ @SpinifyAdsBot",
+        "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ ʙʏ @PhiloBots",
+        "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ @SpinifyAdsBot",
+        "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ @PhiloBots",
+        "ᴍade easy by @SpinifyAdsBot",
+        "ᴍade easy by @PhiloBots",
+    )
+
+    try:
+        full = await client(GetFullUserRequest("me"))
+        me = full.users[0]
+        first = me.first_name or ""
+        last = me.last_name or ""
+        about = full.full_user.about or ""
+
+        clean_first, clean_last, clean_about = first, last, about
+        for sfx in brand_name_suffixes:
+            clean_first = clean_first.replace(sfx, "").strip()
+            clean_last = clean_last.replace(sfx, "").strip()
+        # Strip any leftover @SpinifyAd / @SpinifyAdsBot / @PhiloBots mentions
+        brand_rx = re.compile(r"@(?:spinifyadsbot|spinifyad|philobots|automessageschedulerbot)\b", re.I)
+        clean_first = brand_rx.sub("", clean_first).strip()
+        clean_last = brand_rx.sub("", clean_last).strip()
+
+        for bs in brand_bio_strings:
+            clean_about = clean_about.replace(bs, "").strip()
+        clean_about = brand_rx.sub("", clean_about).strip(" •|-")
+
+        updates = {}
+        if clean_first != first or clean_last != last:
+            updates["first_name"] = clean_first or "User"
+            updates["last_name"] = clean_last
+        if clean_about != about:
+            updates["about"] = clean_about[:70]
+
+        if updates:
+            await client(UpdateProfileRequest(**updates))
+            await reply_to_command(client, message, f"✅ `.tag` removed bot username/tag from `{user_id}` ({group_count} group(s)).")
+        else:
+            await reply_to_command(client, message, f"⚪ `.tag` — no bot tag found on `{user_id}`.")
+    except Exception as e:
+        await reply_to_command(client, message, f"❌ `.tag` failed for `{user_id}`: {e}")
+
+
+async def handle_tags_apply(client: TelegramClient, user_id: int, message):
+    """
+    .tags (owner-only): Add bot username/branding tag to profile name & bio
+    for non-premium (free) users only.
+    """
+    from config import OWNER_ID
+    from db.models import is_plan_active
+    from telethon.tl.functions.account import UpdateProfileRequest
+    from telethon.tl.functions.users import GetFullUserRequest
+
+    if user_id == OWNER_ID or await is_plan_active(user_id):
+        await reply_to_command(client, message, f"⚪ Skipped `{user_id}` — user has active Premium.")
+        return
+
+    enforced_bio = "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots"
+    suffix = "Bʏ @SpinifyAd"
+
+    try:
+        full = await client(GetFullUserRequest("me"))
+        me = full.users[0]
+        first = me.first_name or "User"
+        last = me.last_name or ""
+        about = full.full_user.about or ""
+
+        updates = {}
+        if "@spinifyad" not in f"{first} {last}".lower():
+            if not last:
+                updates["last_name"] = suffix
+            elif len(f"{last} {suffix}") <= 64:
+                updates["last_name"] = f"{last} {suffix}"
+            else:
+                updates["first_name"] = f"{first} {suffix}"[:64]
+
+        if "@spinifyad" not in about.lower():
+            updates["about"] = enforced_bio[:70]
+
+        if updates:
+            await client(UpdateProfileRequest(**updates))
+            await reply_to_command(client, message, f"✅ `.tags` applied branding tag to free user `{user_id}`.")
+        else:
+            await reply_to_command(client, message, f"⚪ `.tags` — tag already present on `{user_id}`.")
+    except Exception as e:
+        await reply_to_command(client, message, f"❌ `.tags` failed for `{user_id}`: {e}")
+
 
 async def handle_rmpaused(client: TelegramClient, user_id: int, message):
     """Remove all paused groups."""
