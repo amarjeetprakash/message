@@ -1,0 +1,15 @@
+# Secrets & local config
+.env
+*.session
+*.session-journal
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime data
+data/
+logs/
