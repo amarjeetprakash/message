@@ -121,9 +121,105 @@ async def get_user_groups(
     return await cursor.to_list(length=1000)
 
 
-async def remove_group(user_id: int, chat_id: int):
-    """Remove a group."""
+async def _backup_deleted_groups(db, docs: List[dict], reason: str = "removed") -> None:
+    """Save deleted group snapshots into deleted_groups for 24-hour .undo recovery."""
+    if not docs:
+        return
+    now = datetime.utcnow()
+    try:
+        for doc in docs:
+            user_id = doc.get("user_id")
+            chat_id = doc.get("chat_id")
+            if user_id is None or chat_id is None:
+                continue
+            snapshot = {k: v for k, v in doc.items() if k != "_id"}
+            snapshot["deleted_at"] = now
+            snapshot["delete_reason"] = reason
+            key = {"user_id": user_id, "chat_id": chat_id}
+            if doc.get("account_phone") is not None:
+                key["account_phone"] = doc.get("account_phone")
+            await db.deleted_groups.update_one(key, {"$set": snapshot}, upsert=True)
+    except Exception:
+        pass
+
+
+async def restore_recent_deleted_groups(user_id: int, phone: str = None, hours: int = 24) -> int:
+    """
+    Restore groups deleted/cleared within the last `hours` (default 24h).
+    Returns count of restored groups.
+    """
+    from datetime import timedelta
     db = get_database()
+    cutoff = datetime.utcnow() - timedelta(hours=hours)
+
+    # Clean expired backups (>24h) for this user
+    try:
+        await db.deleted_groups.delete_many({"user_id": user_id, "deleted_at": {"$lt": cutoff}})
+    except Exception:
+        pass
+
+    query: dict = {"user_id": user_id, "deleted_at": {"$gte": cutoff}}
+    if phone:
+        query["$or"] = [
+            {"account_phone": phone},
+            {"account_phone": None},
+            {"account_phone": {"$exists": False}},
+        ]
+
+    docs = await db.deleted_groups.find(query).to_list(length=1000)
+    if not docs:
+        return 0
+
+    now = datetime.utcnow()
+    restored = 0
+    restored_ids = []
+    for doc in docs:
+        chat_id = doc.get("chat_id")
+        if chat_id is None:
+            continue
+        account_phone = doc.get("account_phone")
+        target_q = {"user_id": user_id, "chat_id": chat_id}
+        if account_phone is not None:
+            target_q["account_phone"] = account_phone
+
+        group_fields = {
+            "user_id": user_id,
+            "chat_id": chat_id,
+            "chat_title": doc.get("chat_title") or str(chat_id),
+            "account_phone": account_phone,
+            "member_count": doc.get("member_count", 0),
+            "topic_id": doc.get("topic_id"),
+            "enabled": True,
+            "pause_reason": None,
+            "updated_at": now,
+        }
+        await db.groups.update_one(
+            target_q,
+            {
+                "$set": group_fields,
+                "$setOnInsert": {"created_at": doc.get("created_at") or now},
+                "$unset": {"first_fail_at": "", "fail_reason": "", "fail_type": ""},
+            },
+            upsert=True,
+        )
+        restored += 1
+        if doc.get("_id") is not None:
+            restored_ids.append(doc["_id"])
+
+    if restored_ids:
+        try:
+            await db.deleted_groups.delete_many({"_id": {"$in": restored_ids}})
+        except Exception:
+            pass
+    return restored
+
+
+async def remove_group(user_id: int, chat_id: int):
+    """Remove a group (backed up for 24h .undo recovery)."""
+    db = get_database()
+    doc = await db.groups.find_one({"user_id": user_id, "chat_id": chat_id})
+    if doc:
+        await _backup_deleted_groups(db, [doc], reason="remove_group")
     await db.groups.delete_one({"user_id": user_id, "chat_id": chat_id})
 
 
@@ -281,7 +377,7 @@ async def remove_stale_failing_groups(user_id: int) -> int:
     from datetime import timedelta
     db = get_database()
     cutoff = datetime.utcnow() - timedelta(hours=24)
-    result = await db.groups.delete_many({
+    stale_q = {
         "user_id": user_id,
         "first_fail_at": {"$lte": cutoff},
         # Only delete group-level failures, NOT account-level ones
@@ -289,7 +385,11 @@ async def remove_stale_failing_groups(user_id: int) -> int:
             {"fail_type": "group"},
             {"fail_type": {"$exists": False}},  # Legacy entries without fail_type
         ]
-    })
+    }
+    stale_docs = await db.groups.find(stale_q).to_list(length=1000)
+    if stale_docs:
+        await _backup_deleted_groups(db, stale_docs, reason="stale_auto_clean")
+    result = await db.groups.delete_many(stale_q)
     return result.deleted_count
 
 
@@ -313,6 +413,9 @@ async def clean_unusable_groups(user_id: int, phone: str = None, client = None) 
         ]
     }
     
+    failing_docs = await db.groups.find(delete_query).to_list(length=1000)
+    if failing_docs:
+        await _backup_deleted_groups(db, failing_docs, reason="clean")
     result = await db.groups.delete_many(delete_query)
     purged_count = result.deleted_count
 
@@ -329,12 +432,14 @@ async def clean_unusable_groups(user_id: int, phone: str = None, client = None) 
                 entity = await client.get_entity(chat_id)
                 # Check if account left the group
                 if getattr(entity, 'left', None) is True:
+                    await _backup_deleted_groups(db, [g], reason="clean_left")
                     await db.groups.delete_one({"_id": g["_id"]})
                     purged_count += 1
                     continue
                 # Check default banned rights for posting
                 default_banned = getattr(entity, 'default_banned_rights', None)
                 if default_banned and getattr(default_banned, 'send_messages', False):
+                    await _backup_deleted_groups(db, [g], reason="clean_restricted")
                     await db.groups.delete_one({"_id": g["_id"]})
                     purged_count += 1
                     continue
@@ -342,6 +447,7 @@ async def clean_unusable_groups(user_id: int, phone: str = None, client = None) 
                 err_str = str(e)
                 # Purge if unreachable, banned, or not allowed to post
                 if any(k in err_str for k in GROUP_LEVEL_FAIL_REASONS) or _is_group_level_failure(err_str):
+                    await _backup_deleted_groups(db, [g], reason="clean_unreachable")
                     await db.groups.delete_one({"_id": g["_id"]})
                     purged_count += 1
 
@@ -401,8 +507,11 @@ async def pause_user_groups(user_id: int) -> int:
     return result.modified_count
 
 async def clear_user_groups(user_id: int) -> int:
-    """Delete and remove ALL groups for a user. Returns count removed."""
+    """Delete and remove ALL groups for a user (backed up for 24h .undo recovery)."""
     db = get_database()
+    docs = await db.groups.find({"user_id": user_id}).to_list(length=1000)
+    if docs:
+        await _backup_deleted_groups(db, docs, reason="clear")
     result = await db.groups.delete_many({"user_id": user_id})
     return result.deleted_count
 

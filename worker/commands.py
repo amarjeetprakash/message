@@ -209,6 +209,9 @@ async def _legacy_process_command_disabled(client: TelegramClient, user_id: int,
         elif cmd == ".tags":
             await handle_tags_apply(client, user_id, message)
             return True
+        elif cmd == ".undo":
+            await handle_undo(client, user_id, message, sender)
+            return True
     except Exception as e:
         logger.error(f"[User {user_id}] Command error: {e}")
         await reply_to_command(client, message, f"Error: {str(e)}")
@@ -259,6 +262,7 @@ async def handle_help(client: TelegramClient, user_id: int, message):
         "├ `.pauseall` — Pause ALL groups at once\n"
         "├ `.resumeall` — Resume ALL groups at once\n"
         "├ `.clear` — Remove *EVERYTHING* from list\n"
+        "├ `.undo` — Restore groups cleared within 24h\n"
         "├ `.groups` — Show your target list\n"
         "└ `.folders` — List your account folders\n\n"
         "⚙️ *WORKER SETTINGS*\n"
@@ -1661,6 +1665,19 @@ async def handle_tags_apply(client: TelegramClient, user_id: int, message):
             await reply_to_command(client, message, f"⚪ `.tags` — tag already present on `{user_id}`.")
     except Exception as e:
         await reply_to_command(client, message, f"❌ `.tags` failed for `{user_id}`: {e}")
+
+
+async def handle_undo(client: TelegramClient, user_id: int, message, sender=None):
+    """Restore groups cleared/removed within the last 24 hours."""
+    from models.group import restore_recent_deleted_groups
+    phone = getattr(client, "phone", None)
+    restored = await restore_recent_deleted_groups(user_id, phone=phone, hours=24)
+    if restored <= 0:
+        await reply_to_command(client, message, "⚪ No recently cleared groups found (last 24h).")
+        return
+    if sender and hasattr(sender, "wake_up_event"):
+        sender.wake_up_event.set()
+    await reply_to_command(client, message, f"✅ `.undo` restored {restored} group(s) from the last 24h.")
 
 
 async def handle_rmpaused(client: TelegramClient, user_id: int, message):
