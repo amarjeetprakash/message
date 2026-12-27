@@ -322,6 +322,43 @@ class AdaptiveDelayController:
             self.success_streak = 0
 
 
+def _get_warmup_profile(connected_at) -> tuple:
+    """
+    Option 4 — Account Warm-Up Ramp based on account age.
+    Returns (stage_label, daily_cap, min_group_gap_seconds).
+      Day 1–2  (<2d):  20 ads/day, min 45s gap
+      Day 3–5  (2–5d): 50 ads/day, min 30s gap
+      Day 6+   (>=6d or unknown legacy): unlimited, normal gap
+    """
+    if not connected_at or not isinstance(connected_at, datetime):
+        return ("mature", 0, 0)
+    age_days = (datetime.utcnow() - connected_at).total_seconds() / 86400.0
+    if age_days < 2.0:
+        return ("warmup_d1_2", 20, 45)
+    if age_days < 5.0:
+        return ("warmup_d3_5", 50, 30)
+    return ("mature", 0, 0)
+
+
+def _get_active_hours_multiplier(night_mode_active: bool) -> float:
+    """
+    Option 5 — Human-like Active Hours pacing multiplier (IST).
+      Night mode (00:00–06:00 IST or forced on): 2.5× slower
+      Shoulder hours (06:00–09:00 / 23:00–00:00 IST): 1.25× gentle pacing
+      Peak hours (09:00–23:00 IST): 1.0× normal speed
+    """
+    if night_mode_active:
+        return 2.5
+    try:
+        from worker.utils import IST
+        hr = datetime.now(IST).hour
+        if 6 <= hr < 9 or hr == 23:
+            return 1.25
+    except Exception:
+        pass
+    return 1.0
+
+
 class UserSender:
     """Handles message sending for a single user using their own API credentials."""
     
@@ -695,6 +732,7 @@ class UserSender:
             return
 
         self.error_streak = session_data.get("error_streak", 0)
+        self.connected_at = session_data.get("connected_at") or session_data.get("created_at")
 
         session_string = session_data.get("session_string", "")
         if len(session_string) < 50:  # Valid Telethon StringSession strings are very long
@@ -1148,14 +1186,48 @@ class UserSender:
                     await asyncio.sleep(120)
                     continue
                 
+                # 0b. Option 5 — Staggered start across multiple accounts so they don't burst at once
+                if not getattr(self, "_first_cycle_staggered", False):
+                    self._first_cycle_staggered = True
+                    stagger_s = random.uniform(3.0, 25.0)
+                    self.logger.info(f"⏱ Staggered start delay ({stagger_s:.1f}s) for human-like spacing...")
+                    await asyncio.sleep(stagger_s)
+                    if not self.running:
+                        break
+
+                # 0c. Option 4 — Account Warm-Up Ramp (auto-protects newly connected accounts)
+                warmup_stage, warmup_daily_cap, warmup_min_gap = _get_warmup_profile(getattr(self, "connected_at", None))
+                if warmup_daily_cap > 0:
+                    try:
+                        from db.database import get_database as _get_wu_db
+                        _wu_db = _get_wu_db()
+                        since_24h = datetime.utcnow() - timedelta(hours=24)
+                        sent_today = await _wu_db.send_logs.count_documents({
+                            "user_id": self.user_id,
+                            "phone": self.phone,
+                            "status": "success",
+                            "sent_at": {"$gte": since_24h},
+                        })
+                        if sent_today >= warmup_daily_cap:
+                            self.logger.info(
+                                f"🧊 Warm-Up ({warmup_stage}) daily cap reached ({sent_today}/{warmup_daily_cap}). Resting 30m..."
+                            )
+                            await self.update_status(f"Warm-Up Cap ({sent_today}/{warmup_daily_cap})")
+                            await asyncio.sleep(1800)
+                            continue
+                    except Exception as wu_err:
+                        self.logger.debug(f"Warm-up cap check skipped: {wu_err}")
+
                 # 1. Check plan validity
                 is_premium = await self._cached_is_plan_active()
                 
-                # 2. Check night mode (slow down pacing 2.5x instead of stopping overnight)
+                # 2. Option 5 — Active hours + Night Mode pacing (slows down smoothly instead of stopping)
                 night_mode_active = await is_night_mode()
-                night_mult = 2.5 if night_mode_active else 1.0
+                night_mult = _get_active_hours_multiplier(night_mode_active)
                 if night_mode_active:
                     self.logger.info("🌙 Night Mode active — slowing sending speed (2.5x).")
+                elif night_mult > 1.0:
+                    self.logger.info(f"🌅 Shoulder hours pacing active ({night_mult}x).")
                 
                 # 3. Get groups — smart assignment
                 all_raw_groups = await get_user_groups(self.user_id, enabled_only=True)
@@ -1220,7 +1292,8 @@ class UserSender:
                     group_gap = int(config.get("group_gap") or GROUP_GAP_SECONDS)
                     msg_gap = int(config.get("message_gap") or MESSAGE_GAP_SECONDS)
                 
-                self.adaptive_group_gap.base_gap = int(round(group_gap * night_mult))
+                effective_group_gap = max(group_gap, warmup_min_gap) if warmup_min_gap > 0 else group_gap
+                self.adaptive_group_gap.base_gap = int(round(effective_group_gap * night_mult))
                 self.adaptive_msg_gap.base_gap = int(round(msg_gap * night_mult))
                 
                 if shuffle_mode:
@@ -1343,11 +1416,11 @@ class UserSender:
                         self.wake_up_event.clear()
                         break
 
-                    # Dynamically slow down if night mode turns on mid-cycle
+                    # Dynamically adjust pacing for active hours / night mode mid-cycle
                     if i % 10 == 0 and i > 0:
                         night_now = await is_night_mode()
-                        night_mult = 2.5 if night_now else 1.0
-                        self.adaptive_group_gap.base_gap = int(round(group_gap * night_mult))
+                        night_mult = _get_active_hours_multiplier(night_now)
+                        self.adaptive_group_gap.base_gap = int(round(effective_group_gap * night_mult))
                         self.adaptive_msg_gap.base_gap = int(round(msg_gap * night_mult))
                     
                     # Fast-skip ads already proven deleted/broken earlier in this cycle
@@ -1551,10 +1624,9 @@ class UserSender:
                     except Exception as e:
                         self.logger.warning(f"Group recovery check failed: {e}")
                 
-                # 7. Wait for next cycle
-                # Add random cycle start jitter (+/- 2 minutes) to make the schedule look organic
-                jitter = random.randint(-120, 120)
-                wait_seconds = max(60, (actual_interval * 60) + jitter)
+                # 7. Option 5 — Wait for next cycle with proportional human-like jitter (±15–18%)
+                base_wait = actual_interval * 60
+                wait_seconds = max(60, int(round(base_wait * random.uniform(0.85, 1.18))))
                 elapsed = 0
                 while elapsed < wait_seconds and self.running:
                     # Check if global branding check was requested by admin
