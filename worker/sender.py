@@ -877,28 +877,38 @@ class UserSender:
                             pass
                     
                     if is_saved:
-                        self.logger.info("New ad detected in Saved Messages! Reloading ads real-time...")
-                        self.ads_updated = True
-                        self.wake_up_event.set()
+                        from shared.utils import is_system_or_command_message
+                        if not is_system_or_command_message(event.message):
+                            self.logger.info("New ad detected in Saved Messages! Reloading ads real-time...")
+                            self.ads_updated = True
+                            self.wake_up_event.set()
 
                 except Exception as e:
                     self.logger.error(f"Outgoing handler error: {e}")
 
-            # Handler 2: Deleted messages (detect when ads are removed from Saved Messages)
+            # Handler 2: Deleted messages (ONLY react to real Saved Messages ad deletions,
+            # NOT every DM/basic-group delete where Telethon sets chat_id=None!)
             @self.client.on(events.MessageDeleted())
             async def deleted_handler(event):
-                """Handle deleted messages in Saved Messages."""
+                """Handle deleted messages strictly in Saved Messages."""
                 try:
                     chat_id = getattr(event, 'chat_id', None)
+                    deleted_ids = set(getattr(event, 'deleted_ids', None) or [])
+                    active_ad_ids = getattr(self, '_active_ad_ids', set())
                     is_saved = False
+
                     if chat_id is not None:
                         try:
-                            me = await self.client.get_me()
-                            if chat_id == me.id:
+                            me_id = getattr(self, '_my_user_id', None)
+                            if me_id is None:
+                                me = await self.client.get_me()
+                                me_id = me.id
+                                self._my_user_id = me_id
+                            if chat_id == me_id:
                                 is_saved = True
                         except Exception:
                             pass
-                    else:
+                    elif deleted_ids and active_ad_ids and (deleted_ids & active_ad_ids):
                         is_saved = True
 
                     if is_saved:
@@ -1186,11 +1196,10 @@ class UserSender:
                     await asyncio.sleep(120)
                     continue
                 
-                # 0b. Option 5 — Staggered start across multiple accounts so they don't burst at once
+                # 0b. Option 5 — Light extra stagger (WorkerManager already staggers startup 1–15s)
                 if not getattr(self, "_first_cycle_staggered", False):
                     self._first_cycle_staggered = True
-                    stagger_s = random.uniform(3.0, 25.0)
-                    self.logger.info(f"⏱ Staggered start delay ({stagger_s:.1f}s) for human-like spacing...")
+                    stagger_s = random.uniform(0.5, 4.0)
                     await asyncio.sleep(stagger_s)
                     if not self.running:
                         break
@@ -1678,6 +1687,7 @@ class UserSender:
                 messages.append(msg)
 
             messages.reverse()
+            self._active_ad_ids = {m.id for m in messages if getattr(m, "id", None) is not None}
             return messages
         except Exception as e:
             logger.error(f"[User {self.user_id}] Error fetching saved messages: {e}")
