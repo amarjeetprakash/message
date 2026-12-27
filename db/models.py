@@ -306,12 +306,8 @@ async def get_user_groups(user_id: int, enabled_only: bool = False, phone: str =
 
 
 async def remove_group(user_id: int, chat_id: int):
-    """Remove a group (backed up for 24h .undo recovery)."""
+    """Remove a group."""
     db = get_database()
-    doc = await db.groups.find_one({"user_id": user_id, "chat_id": chat_id})
-    if doc:
-        from models.group import _backup_deleted_groups
-        await _backup_deleted_groups(db, [doc], reason="remove_group")
     await db.groups.delete_one({"user_id": user_id, "chat_id": chat_id})
 
 
@@ -417,7 +413,7 @@ async def remove_stale_failing_groups(user_id: int) -> int:
     """
     db = get_database()
     cutoff = datetime.utcnow() - timedelta(hours=24)
-    stale_q = {
+    result = await db.groups.delete_many({
         "user_id": user_id,
         "first_fail_at": {"$lte": cutoff},
         # Only delete group-level failures, NOT account-level ones
@@ -425,12 +421,7 @@ async def remove_stale_failing_groups(user_id: int) -> int:
             {"fail_type": "group"},
             {"fail_type": {"$exists": False}},  # Legacy entries without fail_type
         ]
-    }
-    stale_docs = await db.groups.find(stale_q).to_list(length=1000)
-    if stale_docs:
-        from models.group import _backup_deleted_groups
-        await _backup_deleted_groups(db, stale_docs, reason="stale_auto_clean")
-    result = await db.groups.delete_many(stale_q)
+    })
     return result.deleted_count
 
 

@@ -97,7 +97,7 @@ def build_connection_success_text(phone: str, plan: dict) -> str:
 📱 `{phone}` is now linked to your account.
 
 ⚪ *Plan:* Free User (Free Mode Active)
-⚠️ *Note:* Running in Free Mode requires keeping `Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots` in your bio, remaining joined to @SpinifyAdsBot and @SpinifySupport, and uses a fixed 20-minute interval.
+⚠️ *Note:* Running in Free Mode requires keeping `Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots` in your bio, keeping assigned promo profile photo (PFP), remaining joined to @SpinifyAdsBot and @SpinifySupport, and uses a fixed 20-minute interval.
 
 🚀 Open the dashboard to configure target groups!
 """
@@ -242,25 +242,21 @@ def is_system_or_command_message(msg) -> bool:
     if not text:
         # If there is no text and no media, it's not a valid ad
         return not bool(getattr(msg, 'media', None))
-
-    # Actual bot/worker commands (NOT '#promo' hashtag ads and NOT emoji ads!)
-    if text.startswith((".", "/", "!")):
-        first_tok = text.split()[0] if text.split() else ""
-        if len(first_tok) > 1 and first_tok[1:].replace("_", "").isalnum():
-            return True
-
-    # Never filter out the bot's own DEFAULT_AD_MESSAGE
+        
+    # Known status/command prefix characters & emojis
+    SYSTEM_PREFIXES = (
+        ".", "/", "!", "#",
+        "✅", "🗑️", "🗑", "🧹", "⏳", "❌", "⚠️", "⚠",
+        "📊", "🔴", "⚪", "●", "📋", "🔄", "📥", "💎",
+        "📢", "🖼", "🖼️", "👥", "🟢", "🔎", "🔍", "🩺",
+        "⚙️", "⚙", "🔒", "⛔", "ℹ️", "ℹ", "💡"
+    )
+    if text.startswith(SYSTEM_PREFIXES):
+        return True
+        
+    # Check normalized text for known status/system phrases
     normalized = normalize_text_for_filter(text)
-    try:
-        from config import DEFAULT_AD_MESSAGE
-        if DEFAULT_AD_MESSAGE and text == DEFAULT_AD_MESSAGE.strip():
-            return False
-    except Exception:
-        pass
-    if "automate your telegram ads" in normalized and "unlimited bots" in normalized:
-        return False
-
-    # Known bot status/diagnostic/reply phrases ONLY (never generic promo emojis or brand names!)
+    
     SYSTEM_PHRASES = (
         "target groups cleaned",
         "purged unusable groups",
@@ -271,30 +267,24 @@ def is_system_or_command_message(msg) -> bool:
         "free version paused",
         "remain joined",
         "folder limit reached",
-        "live health diagnostics",
-        "live send diagnostics",
-        "health check report",
-        "send check report",
+        "group health",
+        "send check",
         "saved messages summary",
-        "profile photo updated successfully",
-        "bulk profile photo update complete",
+        "profile photo updated",
+        "bulk profile photo update",
         "total wipe complete",
         "account health weak",
         "pong! worker is active",
         "cleared saved messages ads",
         "wiped target groups",
         "setting new ad in saved messages",
-        "kurup ads v6 elite",
+        "kurup ads",
+        "spinify ads",
         "pfp pool empty",
-        "access denied\nthis command is restricted",
-        "premium feature\nthis command is restricted",
+        "access denied",
+        "premium feature",
         "removing specified ad",
         "fetching saved messages details",
-        "worker diagnostics",
-        "sender activity:",
-        "updating profile photo",
-        "join session completed",
-        "running live send verification",
     )
     
     for phrase in SYSTEM_PHRASES:

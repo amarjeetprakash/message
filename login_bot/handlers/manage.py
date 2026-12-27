@@ -129,7 +129,7 @@ async def confirm_disconnect_acc_callback(update: Update, context: ContextTypes.
             await query.answer("Account already disconnected.", show_alert=True)
         except Exception:
             pass
-        await manage_accounts_callback(update, context, answer_query=False)
+        await manage_accounts_callback(update, context)
         return
 
     await disconnect_session(user_id, acc["phone"])

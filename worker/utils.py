@@ -10,54 +10,29 @@ from config import TIMEZONE, NIGHT_MODE_START_HOUR, NIGHT_MODE_END_HOUR
 
 IST = pytz.timezone(TIMEZONE)
 
-_night_mode_cache = {"value": False, "expires_at": 0.0}
-_log_bot_cache: dict = {}
-
-
-async def _get_log_bot(token: str):
-    """Reuse one initialized Bot/HTTPX client per event loop instead of reconnecting on every log call."""
-    import asyncio
-    from shared.bot_init import create_base_bot
-    loop = asyncio.get_running_loop()
-    key = (id(loop), token)
-    bot = _log_bot_cache.get(key)
-    if bot is None:
-        bot = create_base_bot(token=token)
-        await bot.initialize()
-        _log_bot_cache[key] = bot
-    return bot
-
 
 async def is_night_mode() -> bool:
     """
-    Check if current time is within night mode hours (cached 60s).
+    Check if current time is within night mode hours.
     Night mode: 00:00 - 06:00 IST
     Overrides based on global settings:
     - force=on: always true
     - force=off: always false
     - force=auto: time-based
     """
-    import time as _t
-    now_mono = _t.monotonic()
-    if now_mono < _night_mode_cache["expires_at"]:
-        return _night_mode_cache["value"]
-
     from db.models import get_global_settings
     settings = await get_global_settings()
     force = settings.get("night_mode_force", "auto")
     
     if force == "on":
-        result = True
-    elif force == "off":
-        result = False
-    else:
-        now_ist = datetime.now(IST)
-        current_hour = now_ist.hour
-        result = NIGHT_MODE_START_HOUR <= current_hour < NIGHT_MODE_END_HOUR
-
-    _night_mode_cache["value"] = result
-    _night_mode_cache["expires_at"] = now_mono + 60.0
-    return result
+        return True
+    if force == "off":
+        return False
+        
+    now_ist = datetime.now(IST)
+    current_hour = now_ist.hour
+    
+    return NIGHT_MODE_START_HOUR <= current_hour < NIGHT_MODE_END_HOUR
 
 
 def seconds_until_morning() -> int:
@@ -110,45 +85,14 @@ class UserLogAdapter(logging.LoggerAdapter):
 
 
 # ═══════════════════════════════════════════════════════
-#  CENTRAL LOG CHANNEL — Modern Executive HTML Cards
+#  CENTRAL LOG CHANNEL — Styled Helpers
 # ═══════════════════════════════════════════════════════
 
-import html as _html
-import time as _time
-
-_log_dedupe: dict[str, float] = {}
-
-
-def _esc(val) -> str:
-    return _html.escape(str(val if val is not None else ""), quote=True)
-
-
-def _bar(pct: int, width: int = 10) -> str:
-    filled = max(0, min(width, int(round((pct / 100.0) * width))))
-    return "█" * filled + "░" * (width - filled)
-
-
-def _should_emit_log(dedupe_key: Optional[str], cooldown_seconds: float) -> bool:
-    if not dedupe_key or cooldown_seconds <= 0:
-        return True
-    now = _time.monotonic()
-    if now - _log_dedupe.get(dedupe_key, 0.0) < cooldown_seconds:
-        return False
-    _log_dedupe[dedupe_key] = now
-    if len(_log_dedupe) > 3000:
-        cutoff = now - 3600.0
-        for k in [k for k, v in _log_dedupe.items() if v < cutoff][:1500]:
-            _log_dedupe.pop(k, None)
-    return True
-
-
-async def send_central_log(text: str, dedupe_key: Optional[str] = None, cooldown_seconds: float = 0.0):
-    """Send an update log to the central LOG_CHANNEL_ID using MAIN_BOT_TOKEN (with optional throttling)."""
+async def send_central_log(text: str):
+    """Send an update log to the central LOG_CHANNEL_ID using MAIN_BOT_TOKEN."""
     from config import LOG_CHANNEL_ID
     if not LOG_CHANNEL_ID:
         logging.getLogger(__name__).debug("LOG_CHANNEL_ID is not set — skipping central log")
-        return
-    if not _should_emit_log(dedupe_key, cooldown_seconds):
         return
     try:
         from config import MAIN_BOT_TOKEN
@@ -156,38 +100,38 @@ async def send_central_log(text: str, dedupe_key: Optional[str] = None, cooldown
             logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send to log channel")
             return
         from shared.bot_init import create_base_bot
-
+        
+        # Truncate messages over 4096 chars (Telegram limit)
         if len(text) > 4096:
             text = text[:4090] + "\n..."
-
-        bot = await _get_log_bot(MAIN_BOT_TOKEN)
-        await bot.send_message(
-            chat_id=LOG_CHANNEL_ID,
-            text=text,
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
+            
+        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
+            await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
     except Exception as e:
         _logger = logging.getLogger(__name__)
         error_str = str(e)
+        # Log full error details for debugging
         _logger.error(f"Failed to send central log to {LOG_CHANNEL_ID}: {error_str}")
+        # If it's a parse error, retry without HTML formatting
         if "parse" in error_str.lower() or "can't" in error_str.lower():
             try:
                 from config import MAIN_BOT_TOKEN
-                bot = await _get_log_bot(MAIN_BOT_TOKEN)
-                await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text)
+                from shared.bot_init import create_base_bot
+                async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
+                    await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text)
+                _logger.info("Retried without HTML parse_mode — success")
             except Exception as retry_e:
                 _logger.error(f"Retry without parse_mode also failed: {retry_e}")
-
-
 async def send_direct_user_message(user_id: int, text: str):
     """Send a private message to a user directly from the Main Bot using MAIN_BOT_TOKEN."""
     from config import MAIN_BOT_TOKEN
     if not MAIN_BOT_TOKEN:
         logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send direct message")
         return
-    bot = await _get_log_bot(MAIN_BOT_TOKEN)
-    await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
+    from shared.bot_init import create_base_bot
+    async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
+        await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
+
 
 
 def mask_phone(phone: str) -> str:
@@ -198,163 +142,159 @@ def mask_phone(phone: str) -> str:
 
 
 def build_live_update(user_label: str, chat_title: str, action: str, index: int, total: int) -> str:
-    """Modern HTML live-update card for a single successful send."""
-    time_str = datetime.now(IST).strftime("%I:%M %p IST")
-    pct = int((index / total) * 100) if total > 0 else 0
+    """Build a styled live update message for a single successful send."""
+    now_ist = datetime.now(IST)
+    time_str = now_ist.strftime("%I:%M %p")
+    progress_pct = int((index / total) * 100) if total > 0 else 0
+
+    # Progress bar visual
+    filled = progress_pct // 10
+    bar = "█" * filled + "░" * (10 - filled)
+
     return (
-        f"🟢 <b>LIVE DELIVERY</b>  ·  <code>{index}/{total}</code>\n"
-        f"<blockquote>"
-        f"<b>User</b>      <code>{_esc(user_label)}</code>\n"
-        f"<b>Target</b>    <code>{_esc(chat_title[:45])}</code>\n"
-        f"<b>Action</b>    {_esc(action)}\n"
-        f"<b>Progress</b>  <code>{_bar(pct)}</code> <b>{pct}%</b>"
-        f"</blockquote>\n"
-        f"<i>{time_str}</i>"
+        f"<b>┌─── 🟢 LIVE UPDATE ───</b>\n"
+        f"<b>│</b>\n"
+        f"<b>│</b> 👤 User:    <code>{user_label}</code>\n"
+        f"<b>│</b> 📢 Target:  <code>{chat_title}</code>\n"
+        f"<b>│</b> ⚡ Action:  {action}\n"
+        f"<b>│</b> 📊 Progress: [{bar}] {progress_pct}%\n"
+        f"<b>│</b> ⏱ Time:    {time_str} IST\n"
+        f"<b>│</b>\n"
+        f"<b>└─── {index}/{total} ───</b>"
     )
 
 
-def build_cycle_report(
-    user_label: str,
-    success_groups: list,
-    failed_groups: list,
-    send_mode: str,
-    interval: int,
-    cycle_duration: float = 0,
-    skipped: int = 0,
-    sends_24h_success: int = None,
-    sends_24h_total: int = None,
-) -> str:
-    """Clean modern HTML cycle summary report (only clean delivered highlights)."""
-    time_str = datetime.now(IST).strftime("%d %b %Y · %I:%M %p IST")
-    ok_count = len(success_groups)
-    fail_count = len(failed_groups)
-    total = ok_count + fail_count
-    rate = int((ok_count / total) * 100) if total > 0 else 0
+def build_cycle_report(user_label: str, success_groups: list, failed_groups: list, send_mode: str, interval: int, cycle_duration: float = 0, skipped: int = 0, sends_24h_success: int = None, sends_24h_total: int = None) -> str:
+    """Build a premium styled cycle summary report — V6 with metrics."""
+    now_ist = datetime.now(IST)
+    time_str = now_ist.strftime("%d %b %Y • %I:%M %p IST")
+    total = len(success_groups) + len(failed_groups)
+    rate = int((len(success_groups) / total) * 100) if total > 0 else 0
 
+    # Duration formatting
     if cycle_duration > 0:
-        dur_min, dur_sec = divmod(int(cycle_duration), 60)
+        dur_min = int(cycle_duration // 60)
+        dur_sec = int(cycle_duration % 60)
         dur_str = f"{dur_min}m {dur_sec}s" if dur_min > 0 else f"{dur_sec}s"
-        throughput = f"{(ok_count / (cycle_duration / 60)):.1f}/min"
+        throughput = f"{(len(success_groups) / (cycle_duration / 60)):.1f}" if cycle_duration > 0 else "N/A"
     else:
-        dur_str = "—"
-        throughput = "—"
+        dur_str = "N/A"
+        throughput = "N/A"
 
-    badge = "🟢 HEALTHY" if rate >= 85 else ("🟡 MIXED" if rate >= 50 else "🔴 ATTENTION")
+    # Speed rating
+    if cycle_duration > 0 and total > 0:
+        avg_per_group = cycle_duration / total
+        if avg_per_group < 30:
+            speed_badge = "⚡ BLAZING"
+        elif avg_per_group < 60:
+            speed_badge = "🚀 FAST"
+        elif avg_per_group < 120:
+            speed_badge = "🟢 NORMAL"
+        else:
+            speed_badge = "🐢 SLOW"
+    else:
+        speed_badge = "—"
 
-    rows = [
-        f"<b>User</b>        <code>{_esc(user_label)}</code>",
-        f"<b>Mode</b>        <code>{_esc(send_mode.upper())}</code> · every <code>{interval}m</code>",
-        f"<b>Delivered</b>   <code>{ok_count}</code>  |  <b>Cleaned</b> <code>{fail_count}</code>"
-        + (f"  |  <b>Skipped</b> <code>{skipped}</code>" if skipped > 0 else ""),
-        f"<b>Success</b>     <code>{_bar(rate)}</code> <b>{rate}%</b>",
-        f"<b>Speed</b>       <code>{dur_str}</code> · <code>{throughput}</code>",
-    ]
-    if sends_24h_success is not None and sends_24h_total is not None:
-        rows.append(f"<b>24h Total</b>   <code>{sends_24h_success}/{sends_24h_total}</code> delivered")
-
+    # Header
     text = (
-        f"📊 <b>CYCLE REPORT</b>  ·  <code>{badge}</code>\n"
-        f"<blockquote>" + "\n".join(rows) + "</blockquote>"
+        f"<b>╔══════════════════════════╗</b>\n"
+        f"<b>║   📊 CYCLE REPORT        ║</b>\n"
+        f"<b>╚══════════════════════════╝</b>\n\n"
+        f"👤 <b>User:</b> <code>{user_label}</code>\n"
+        f"🕐 <b>Completed:</b> {time_str}\n"
+        f"⚙️ <b>Mode:</b> {send_mode.title()} | <b>Interval:</b> {interval}m\n\n"
     )
 
+    # Stats bar
+    text += f"<b>━━━ DELIVERY STATS ━━━</b>\n"
+    text += f"  ✅ Delivered:  <b>{len(success_groups)}</b>\n"
+    text += f"  ❌ Failed:     <b>{len(failed_groups)}</b>\n"
+    if skipped > 0:
+        text += f"  ⏭ Skipped:    <b>{skipped}</b> (dedup)\n"
+    text += f"  📈 Success:    <b>{rate}%</b>\n"
+    if sends_24h_success is not None and sends_24h_total is not None:
+        text += f"  ✉️ Sent (24h): <b>{sends_24h_success}/{sends_24h_total}</b> (Delivered/Attempted)\n"
+    text += "\n"
+
+    # V6: Performance metrics
+    text += f"<b>━━━ PERFORMANCE ━━━</b>\n"
+    text += f"  ⏱ Duration:   <b>{dur_str}</b>\n"
+    text += f"  📊 Throughput: <b>{throughput} groups/min</b>\n"
+    text += f"  {speed_badge}\n\n"
+
+    # Success list
     if success_groups:
-        unique_ok = list(dict.fromkeys(success_groups))
-        preview = "\n".join(f"• {_esc(g[:42])}" for g in unique_ok[:10])
-        more = f"\n<i>+{len(unique_ok) - 10} more delivered</i>" if len(unique_ok) > 10 else ""
-        text += f"\n\n<b>✅ Delivered ({len(unique_ok)})</b>\n{preview}{more}"
+        unique_success = []
+        for g in success_groups:
+            if g not in unique_success:
+                unique_success.append(g)
+        text += f"<b>✅ SENT ({len(unique_success)}):</b>\n"
+        for i, g in enumerate(unique_success[:15], 1):
+            text += f"  {i}. {g}\n"
+        if len(unique_success) > 15:
+            text += f"  <i>...+{len(unique_success)-15} more groups</i>\n"
+        text += "\n"
 
-    if fail_count > 0:
-        text += f"\n\n<i>🧹 {fail_count} failing target(s) paused or auto-removed to keep list clean.</i>"
+    # Failed list
+    if failed_groups:
+        unique_failed = []
+        for g in failed_groups:
+            if g not in unique_failed:
+                unique_failed.append(g)
+        text += f"<b>❌ FAILED ({len(unique_failed)}):</b>\n"
+        for i, g in enumerate(unique_failed[:10], 1):
+            text += f"  {i}. {g}\n"
+        if len(unique_failed) > 10:
+            text += f"  <i>...+{len(unique_failed)-10} more groups</i>\n"
+        text += "\n"
 
-    text += f"\n\n<i>Spinify Ads · {time_str}</i>"
+    text += f"<b>━━━━━━━━━━━━━━━━━━━━━━━━</b>"
     return text
 
 
 def build_error_log(user_label: str, chat_title: str, error_type: str, detail: str = "") -> str:
-    """Clean modern HTML alert card for critical errors."""
-    time_str = datetime.now(IST).strftime("%d %b · %I:%M %p IST")
-    rows = [
-        f"<b>User</b>    <code>{_esc(user_label)}</code>",
-        f"<b>Target</b>  <code>{_esc(chat_title[:45])}</code>",
-        f"<b>Error</b>   {_esc(error_type)}",
-    ]
-    if detail:
-        rows.append(f"<b>Detail</b>  {_esc(detail[:120])}")
+    """Build a styled error/warning log entry."""
+    now_ist = datetime.now(IST)
+    time_str = now_ist.strftime("%I:%M %p")
+
     return (
-        f"⚠️ <b>ALERT</b>  ·  <code>SYSTEM</code>\n"
-        f"<blockquote>" + "\n".join(rows) + "</blockquote>\n"
-        f"<i>{time_str}</i>"
+        f"<b>⚠️ ALERT</b> | {time_str} IST\n"
+        f"👤 <code>{user_label}</code>\n"
+        f"📢 <code>{chat_title}</code>\n"
+        f"🔴 {error_type}"
+        + (f"\n📝 <i>{detail[:60]}</i>" if detail else "")
     )
 
 
 def build_cleanup_log(user_label: str, removed_count: int, removed_titles: list = None) -> str:
-    """Clean modern HTML auto-cleanup card."""
-    time_str = datetime.now(IST).strftime("%d %b · %I:%M %p IST")
+    """Build a styled auto-cleanup log."""
+    now_ist = datetime.now(IST)
+    time_str = now_ist.strftime("%I:%M %p")
+
     text = (
-        f"🧹 <b>AUTO-CLEANUP</b>  ·  <code>CLEAN</code>\n"
-        f"<blockquote>"
-        f"<b>User</b>     <code>{_esc(user_label)}</code>\n"
-        f"<b>Removed</b>  <code>{removed_count}</code> failing group(s)"
-        f"</blockquote>"
+        f"<b>🧹 AUTO-CLEANUP</b> | {time_str} IST\n"
+        f"👤 <code>{user_label}</code>\n"
+        f"🗑 Removed <b>{removed_count}</b> failing group(s)\n"
     )
     if removed_titles:
-        items = "\n".join(f"• {_esc(t[:40])}" for t in removed_titles[:6])
-        more = f"\n<i>+{len(removed_titles) - 6} more</i>" if len(removed_titles) > 6 else ""
-        text += f"\n{items}{more}"
-    text += f"\n\n<i>{time_str}</i>"
+        for t in removed_titles[:5]:
+            text += f"  • {t}\n"
+        if len(removed_titles) > 5:
+            text += f"  <i>...+{len(removed_titles)-5} more</i>\n"
     return text
 
 
 def build_session_start_log(user_label: str, group_count: int, plan_status: str) -> str:
-    """Clean modern HTML session-start card."""
-    time_str = datetime.now(IST).strftime("%d %b · %I:%M %p IST")
+    """Build a styled session start notification."""
+    now_ist = datetime.now(IST)
+    time_str = now_ist.strftime("%I:%M %p IST")
+
     return (
-        f"🟢 <b>SESSION STARTED</b>  ·  <code>ONLINE</code>\n"
-        f"<blockquote>"
-        f"<b>User</b>    <code>{_esc(user_label)}</code>\n"
-        f"<b>Groups</b>  <code>{group_count}</code> active\n"
-        f"<b>Plan</b>    <b>{_esc(plan_status)}</b>"
-        f"</blockquote>\n"
-        f"<i>{time_str}</i>"
+        f"<b>🟢 SESSION STARTED</b> | {time_str}\n"
+        f"👤 <code>{user_label}</code>\n"
+        f"📂 Groups: <b>{group_count}</b>\n"
+        f"💎 Plan: <b>{plan_status}</b>"
     )
-
-
-def build_command_summary_log(
-    cmd_name: str,
-    chat_id,
-    ok_cnt: int,
-    skip_cnt: int,
-    fail_cnt: int,
-    lines: list,
-) -> str:
-    """Modern executive HTML card for owner broadcast .dot command summary (log channel)."""
-    time_str = datetime.now(IST).strftime("%d %b %Y · %I:%M %p IST")
-    total = ok_cnt + skip_cnt + fail_cnt
-    badge = "🟢 ALL OK" if (fail_cnt == 0 and total > 0) else ("🟡 PARTIAL" if ok_cnt > 0 else "🔴 FAILED")
-    if total == 0:
-        badge = "⚪ EMPTY"
-
-    card = (
-        f"⚡ <b>OWNER COMMAND LOG</b>  ·  <code>{_esc(badge)}</code>\n"
-        f"<blockquote>"
-        f"<b>Command</b>  <code>{_esc(cmd_name)}</code>\n"
-        f"<b>Source</b>   <code>{_esc(chat_id)}</code>\n"
-        f"<b>Total</b>    <code>{total}</code>  ·  "
-        f"<b>OK</b> <code>{ok_cnt}</code>  ·  "
-        f"<b>Skip</b> <code>{skip_cnt}</code>  ·  "
-        f"<b>Fail</b> <code>{fail_cnt}</code>"
-        f"</blockquote>"
-    )
-
-    if lines:
-        preview = "\n".join(lines[:25])
-        more = f"\n<i>...+{len(lines) - 25} more account(s)</i>" if len(lines) > 25 else ""
-        card += f"\n\n<b>📋 Account Breakdown</b>\n<blockquote>{preview}{more}</blockquote>"
-    else:
-        card += "\n\n<i>No connected accounts found.</i>"
-
-    card += f"\n\n<i>Spinify Ads · {time_str}</i>"
-    return card
 
 
 async def send_central_log_return_id(text: str) -> Optional[int]:
@@ -369,28 +309,15 @@ async def send_central_log_return_id(text: str) -> Optional[int]:
         if not MAIN_BOT_TOKEN:
             logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send to log channel")
             return None
+        from shared.bot_init import create_base_bot
         if len(text) > 4096:
             text = text[:4090] + "\n..."
-        bot = await _get_log_bot(MAIN_BOT_TOKEN)
-        msg = await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
-        return msg.message_id
+        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
+            msg = await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
+            return msg.message_id
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to send log with ID: {e}")
         return None
-
-
-async def delete_central_log_after(message_id: Optional[int], delay_seconds: int = 6) -> None:
-    """Auto-delete a sent message from LOG_CHANNEL_ID after delay_seconds."""
-    import asyncio
-    from config import LOG_CHANNEL_ID, MAIN_BOT_TOKEN
-    if not LOG_CHANNEL_ID or not MAIN_BOT_TOKEN or not message_id:
-        return
-    await asyncio.sleep(max(0, delay_seconds))
-    try:
-        bot = await _get_log_bot(MAIN_BOT_TOKEN)
-        await bot.delete_message(chat_id=LOG_CHANNEL_ID, message_id=message_id)
-    except Exception as e:
-        logging.getLogger(__name__).debug(f"Failed to auto-delete central log {message_id}: {e}")
 
 
 async def edit_central_log(message_id: int, text: str) -> bool:
@@ -404,49 +331,58 @@ async def edit_central_log(message_id: int, text: str) -> bool:
         if not MAIN_BOT_TOKEN:
             logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send to log channel")
             return False
+        from shared.bot_init import create_base_bot
         if len(text) > 4096:
             text = text[:4090] + "\n..."
-        bot = await _get_log_bot(MAIN_BOT_TOKEN)
-        await bot.edit_message_text(chat_id=LOG_CHANNEL_ID, message_id=message_id, text=text, parse_mode="HTML")
-        return True
+        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
+            await bot.edit_message_text(chat_id=LOG_CHANNEL_ID, message_id=message_id, text=text, parse_mode="HTML")
+            return True
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to edit central log {message_id}: {e}")
         return False
 
 
-def build_progress_bar_report(
-    user_label: str,
-    send_mode: str,
-    index: int,
-    total: int,
-    success_count: int,
-    failed_count: int,
-    skipped_count: int,
-    current_chat_title: Optional[str] = None,
-    completed: bool = False,
-) -> str:
-    """Clean modern HTML cycle progress card."""
-    pct = int((index / total) * 100) if total > 0 else 0
-    time_str = datetime.now(IST).strftime("%I:%M %p IST")
-    header = "✅ <b>CYCLE COMPLETED</b>" if completed else "⏳ <b>CYCLE IN PROGRESS</b>"
-    extra = f"  ·  <b>Skipped</b> <code>{skipped_count}</code>" if skipped_count > 0 else ""
-
-    if completed:
-        status_line = f"<i>Completed at {time_str}</i>"
-    elif current_chat_title:
-        status_line = f"<i>Sending to <b>{_esc(current_chat_title[:42])}</b>...</i>"
-    else:
-        status_line = "<i>Initializing...</i>"
-
-    return (
-        f"{header}  ·  <code>{_esc(send_mode.upper())}</code>\n"
-        f"<blockquote>"
-        f"<b>User</b>       <code>{_esc(user_label)}</code>\n"
-        f"<b>Progress</b>   <code>{_bar(pct)}</code> <b>{pct}%</b> ({index}/{total})\n"
-        f"<b>Delivered</b>  <code>{success_count}</code>  ·  <b>Cleaned</b> <code>{failed_count}</code>{extra}"
-        f"</blockquote>\n"
-        f"{status_line}"
+def build_progress_bar_report(user_label: str, send_mode: str, index: int, total: int, success_count: int, failed_count: int, skipped_count: int, current_chat_title: Optional[str] = None, completed: bool = False) -> str:
+    """Builds a premium progress bar log report with dynamic animation."""
+    progress_pct = int((index / total) * 100) if total > 0 else 0
+    
+    # Generate progress bar using emojis
+    filled_blocks = progress_pct // 10
+    empty_blocks = 10 - filled_blocks
+    progress_bar = "🟩" * filled_blocks + "⬜" * empty_blocks
+    
+    status_header = "⏳ <b>[CYCLE PROGRESS] IN PROGRESS</b>" if not completed else "✅ <b>[CYCLE PROGRESS] COMPLETED</b>"
+    
+    now_ist = datetime.now(IST)
+    time_str = now_ist.strftime("%I:%M %p IST")
+    
+    # Emojis for status
+    mode_emoji = "🔄" if send_mode == "rotate" else "🔀" if send_mode == "random" else "➡️"
+    
+    text = (
+        f"{status_header}\n"
+        f"<b>━━━━━━━━━━━━━━━━━━━━━━</b>\n"
+        f"👤 <b>User:</b> <code>{user_label}</code>\n"
+        f"⚙️ <b>Mode:</b> {mode_emoji} <code>{send_mode.upper()}</code>\n"
+        f"📊 <b>Progress:</b> <code>{progress_bar}</code> <b>{progress_pct}%</b> ({index}/{total})\n"
+        f"<b>━━━━━━━━━━━━━━━━━━━━━━</b>\n"
+        f"🟢 <b>Delivered:</b> <code>{success_count}</code>\n"
+        f"🔴 <b>Failed:</b>    <code>{failed_count}</code>\n"
     )
+    
+    if skipped_count > 0:
+        text += f"⏭️ <b>Skipped:</b>   <code>{skipped_count}</code>\n"
+        
+    text += f"<b>━━━━━━━━━━━━━━━━━━━━━━</b>\n"
+    
+    if completed:
+        text += f"🏁 <b>Status:</b> Cycle completed at {time_str}!"
+    elif current_chat_title:
+        text += f"📤 <b>Current:</b> Sending to <b>{current_chat_title}</b>..."
+    else:
+        text += f"⏳ <b>Status:</b> Initializing..."
+        
+    return text
 
 
 from shared.utils import is_system_or_command_message, normalize_text_for_filter

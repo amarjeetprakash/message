@@ -4,11 +4,10 @@ Loads all settings from environment variables.
 """
 
 import os
-from pathlib import Path
 from dotenv import load_dotenv
 
-# Always load .env relative to repo root (not current working directory)
-load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
+# Load environment variables
+load_dotenv()
 
 # ============== Bot Tokens ==============
 MAIN_BOT_TOKEN = os.getenv("MAIN_BOT_TOKEN", "")
@@ -54,13 +53,7 @@ def validate_config():
     # Check for missing or placeholder MongoDB URI
     if not MONGODB_URI or "username:password" in MONGODB_URI:
         missing.append("MONGODB_URI")
-
-    # Check global Telegram MTProto credentials required by Login Bot & Worker
-    if not API_ID or API_ID <= 0:
-        missing.append("API_ID")
-    if not API_HASH or "your_" in API_HASH.lower():
-        missing.append("API_HASH")
-
+        
     if missing:
         import sys
         print("\n" + "!"*50)
@@ -87,17 +80,17 @@ LOG_CHANNEL_URL = os.getenv("LOG_CHANNEL_URL", "https://t.me/spinifylogs")
 
 DEFAULT_AUTO_JOIN_GROUP = os.getenv("DEFAULT_AUTO_JOIN_GROUP", "https://t.me/SpinifySupport")
 DEFAULT_AUTO_JOIN_USERNAME = os.getenv("DEFAULT_AUTO_JOIN_USERNAME", "SpinifySupport")
-DEFAULT_AD_MESSAGE = os.getenv("DEFAULT_AD_MESSAGE", "")
+DEFAULT_AD_MESSAGE = os.getenv("DEFAULT_AD_MESSAGE", "🚀 Sᴘɪɴɪꜰʏ Aᴅꜱ — 100% Fʀᴇᴇ!\n\n🤖 Uɴʟɪᴍɪᴛᴇᴅ Bᴏᴛꜱ | Aᴜᴛᴏ Rᴇᴘʟʏ & Lᴇᴀᴠᴇ ⚡ Aᴜᴛᴏ Fᴏʀᴡᴀʀᴅɪɴɢ | Cᴜꜱᴛᴏᴍ Dᴇʟᴀʏꜱ\n\n🔥 Aᴜᴛᴏᴍᴀᴛᴇ Yᴏᴜʀ Tᴇʟᴇɢʀᴀᴍ Aᴅꜱ!\n\n📩 Gᴇᴛ Sᴛᴀʀᴛᴇᴅ — Cʜᴇᴄᴋ Mʏ Bɪᴏ!")
 
 
 
 
 # ============== Scheduling Rules ==============
 MAX_GROUPS_PER_USER = _safe_int(os.getenv("MAX_GROUPS_PER_USER", "100"))
-GROUP_GAP_SECONDS = _safe_int(os.getenv("GROUP_GAP_SECONDS", "18"))           # 18 seconds (Enhanced safe speed)
-MESSAGE_GAP_SECONDS = _safe_int(os.getenv("MESSAGE_GAP_SECONDS", "60"))         # 60 seconds (Enhanced gap)
-MIN_INTERVAL_MINUTES = _safe_int(os.getenv("MIN_INTERVAL_MINUTES", "10"))       # Minimum user interval
-DEFAULT_INTERVAL_MINUTES = _safe_int(os.getenv("DEFAULT_INTERVAL_MINUTES", "12"))   # Default interval
+GROUP_GAP_SECONDS = _safe_int(os.getenv("GROUP_GAP_SECONDS", "25"))           # 25 seconds (Balanced speed boost)
+MESSAGE_GAP_SECONDS = _safe_int(os.getenv("MESSAGE_GAP_SECONDS", "120"))        # 2 minutes
+MIN_INTERVAL_MINUTES = _safe_int(os.getenv("MIN_INTERVAL_MINUTES", "15"))       # Minimum user interval
+DEFAULT_INTERVAL_MINUTES = _safe_int(os.getenv("DEFAULT_INTERVAL_MINUTES", "15"))   # Default interval
 
 # ============== Night Mode (IST) ==============
 NIGHT_MODE_START_HOUR = 0       # 00:00 IST

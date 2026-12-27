@@ -34,32 +34,15 @@ from worker.utils import is_night_mode
 logger = logging.getLogger(__name__)
 
 
-async def process_command(
-    client: TelegramClient,
-    user_id: int,
-    message,
-    sender=None,
-    actor_id: Optional[int] = None,
-) -> bool:
+async def process_command(client: TelegramClient, user_id: int, message, sender=None) -> bool:
     """
-    Process a dot command strictly for OWNER_ID.
-    Regular users remain 100% button-driven via Main Bot and cannot invoke dot commands.
+    Dot commands have been fully removed — all operations are now button-driven
+    via Main Bot and shared/action_bridge.py. Always returns False.
     """
-    from config import OWNER_ID
-
-    effective_actor = actor_id if actor_id is not None else user_id
-    if not OWNER_ID or int(effective_actor or 0) != int(OWNER_ID):
-        return False
-    return await _legacy_process_command_disabled(client, user_id, message, sender=sender, actor_id=effective_actor)
+    return False
 
 
-async def _legacy_process_command_disabled(
-    client: TelegramClient,
-    user_id: int,
-    message,
-    sender=None,
-    actor_id: Optional[int] = None,
-) -> bool:
+async def _legacy_process_command_disabled(client: TelegramClient, user_id: int, message, sender=None) -> bool:
     if not message.text:
         return False
     
@@ -70,15 +53,11 @@ async def _legacy_process_command_disabled(
     
     cmd = text.lower().split()[0]
     
-    # Restrict premium commands for free version users (OWNER_ID bypasses for bulk/admin control)
+    # Restrict premium commands for free version users
     from models.plan import is_plan_active
-    from config import OWNER_ID
-    issuer_id = actor_id if actor_id is not None else getattr(message, "sender_id", user_id)
-    is_premium = (
-        (int(user_id or 0) == int(OWNER_ID or 0))
-        or (int(issuer_id or 0) == int(OWNER_ID or 0))
-        or await is_plan_active(user_id)
-    )
+    from core.config import OWNER_ID
+    issuer_id = getattr(message, "sender_id", user_id)
+    is_premium = (user_id == OWNER_ID) or (issuer_id == OWNER_ID) or await is_plan_active(user_id)
     
     premium_commands = {
         ".interval", ".shuffle", ".copymode", ".sendmode",
@@ -213,15 +192,6 @@ async def _legacy_process_command_disabled(
         elif cmd == ".addfolder":
             await handle_addfolder(client, user_id, message, text)
             return True
-        elif cmd == ".tag":
-            await handle_tag_remove(client, user_id, message, text)
-            return True
-        elif cmd == ".tags":
-            await handle_tags_apply(client, user_id, message, text)
-            return True
-        elif cmd == ".undo":
-            await handle_undo(client, user_id, message, sender)
-            return True
     except Exception as e:
         logger.error(f"[User {user_id}] Command error: {e}")
         await reply_to_command(client, message, f"Error: {str(e)}")
@@ -229,29 +199,20 @@ async def _legacy_process_command_disabled(
     return False
 
 
-async def reply_to_command(client: TelegramClient, message, text: str, auto_delete: bool = True, delete_delay: int = 6):
-    """Send a reply to the triggering message safely (never crashes on proxy or parse errors)."""
+async def reply_to_command(client: TelegramClient, message, text: str, auto_delete: bool = True, delete_delay: int = 30):
+    """Send a reply to the message that triggered the command, auto-delete after delete_delay."""
     import asyncio
-    if message is None:
-        return None
-    try:
-        reply = await message.reply(text, parse_mode="markdown")
-    except Exception:
-        try:
-            reply = await message.reply(text)
-        except Exception as exc:
-            logger.debug(f"reply_to_command failed: {exc}")
-            return None
-
-    if auto_delete and reply is not None:
+    reply = await message.reply(text, parse_mode="markdown")
+    
+    if auto_delete:
         async def _auto_delete():
             await asyncio.sleep(delete_delay)
             try:
                 await reply.delete()
                 await message.delete()
             except Exception:
-                pass
-
+                pass  # Message may already be deleted
+        
         asyncio.create_task(_auto_delete())
     return reply
 
@@ -272,7 +233,6 @@ async def handle_help(client: TelegramClient, user_id: int, message):
         "├ `.pauseall` — Pause ALL groups at once\n"
         "├ `.resumeall` — Resume ALL groups at once\n"
         "├ `.clear` — Remove *EVERYTHING* from list\n"
-        "├ `.undo` — Restore groups cleared within 24h\n"
         "├ `.groups` — Show your target list\n"
         "└ `.folders` — List your account folders\n\n"
         "⚙️ *WORKER SETTINGS*\n"
@@ -363,7 +323,7 @@ async def handle_status(client: TelegramClient, user_id: int, message, text: str
     from core.config import DEFAULT_INTERVAL_MINUTES
     from models.plan import is_plan_active
     is_premium = await is_plan_active(target_user_id)
-    interval = 15 if not is_premium else config.get("interval_min", DEFAULT_INTERVAL_MINUTES)
+    interval = 20 if not is_premium else config.get("interval_min", DEFAULT_INTERVAL_MINUTES)
     
     # Setting indicators
     send_mode = config.get("send_mode", "sequential").title()
@@ -1353,9 +1313,10 @@ async def handle_responder(client: TelegramClient, user_id: int, message, text: 
         current = "ON" if config.get("auto_reply_enabled", False) else "OFF"
         
         if is_premium:
-            current_msg = config.get('auto_reply_text', '') or 'Not set'
+            current_msg = config.get('auto_reply_text', '')
         else:
-            current_msg = 'Disabled (No default ad message)'
+            from core.config import DEFAULT_AD_MESSAGE
+            current_msg = DEFAULT_AD_MESSAGE
             
         await reply_to_command(client, message,
             f"➤ Auto-Responder: {current}\n\n"
@@ -1378,11 +1339,17 @@ async def handle_responder(client: TelegramClient, user_id: int, message, text: 
     else:
         # Set message
         if not is_premium:
+            from core.config import DEFAULT_AD_MESSAGE
             await reply_to_command(client, message, 
                 "⚠️ *Custom Auto-Responder is a Premium Feature!*\n\n"
-                "Default ad message has been removed. Upgrade to Premium to set a custom auto-reply message."
+                "As a Free User, your auto-responder will use the default advertising message:\n"
+                f"\"{DEFAULT_AD_MESSAGE}\"\n\n"
+                "Upgrade to Premium to customize this message!"
             )
-            await update_user_config(user_id, auto_reply_enabled=False)
+
+
+            # Enable it anyway, but don't set custom message
+            await update_user_config(user_id, auto_reply_enabled=True)
         else:
             await update_user_config(user_id, auto_reply_text=val, auto_reply_enabled=True)
             await reply_to_command(client, message, 
@@ -1574,144 +1541,6 @@ async def handle_checkbrand(client: TelegramClient, user_id: int, message, text:
         
     except Exception as e:
         await reply_to_command(client, message, f"❌ Error enforcing branding for User {target_id}: {str(e)}")
-
-async def _resolve_tag_target_id(message, text: str) -> Optional[int]:
-    """Extract optional explicit target user_id from '.tag <id>' or replied-to message."""
-    parts = (text or "").split()
-    if len(parts) > 1 and parts[1].lstrip("-").isdigit():
-        return int(parts[1])
-    try:
-        if getattr(message, "is_reply", False):
-            replied = await message.get_reply_message()
-            rep_uid = getattr(replied, "sender_id", None)
-            if rep_uid and int(rep_uid) > 0:
-                return int(rep_uid)
-    except Exception:
-        pass
-    return None
-
-
-async def handle_tag_remove(client: TelegramClient, user_id: int, message, text: str = ""):
-    """
-    .tag (owner-only): Remove bot username/branding tag from profile NAME only
-    (leaves bio/about 100% untouched). Works on whichever account/ID you run it on
-    — supports direct '.tag', '.tag <user_id>', or replying '.tag' to a user.
-    No group-count restriction.
-    """
-    from config import MAIN_BOT_USERNAME
-    from telethon.tl.functions.account import UpdateProfileRequest
-    from telethon.tl.functions.users import GetFullUserRequest
-
-    target_uid = await _resolve_tag_target_id(message, text)
-    if target_uid is not None and int(user_id) != int(target_uid):
-        return
-
-    brand_name_suffixes = (
-        "Bʏ @PhiloBots", "Bʏ @SpinifyAdsBot", "Bʏ @SpinifyAd", "Bʏ @automessageschedulerBot",
-        "BY @PhiloBots", "BY @SpinifyAdsBot", "BY @SpinifyAd", "BY @automessageschedulerBot",
-        "By @PhiloBots", "By @SpinifyAdsBot", "By @SpinifyAd", "By @automessageschedulerBot",
-        "◕ @PhiloBots", "◕ @SpinifyAdsBot", "◕ @automessageschedulerBot",
-        "ϟ @PhiloBots", "ϟ @SpinifyAdsBot", "ϟ @automessageschedulerBot",
-        "ϟ Vɪᴀ @SpinifyAdsBot", "ϟ Vɪᴀ @PhiloBots", "ϟ Vɪᴀ @automessageschedulerBot",
-        "Vɪᴀ @SpinifyAdsBot", "Vɪᴀ @PhiloBots", "Vɪᴀ @automessageschedulerBot",
-        "Via @SpinifyAdsBot", "Via @PhiloBots", "Via @automessageschedulerBot",
-    )
-
-    known_handles = {"spinifyadsbot", "spinifyad", "philobots", "automessageschedulerbot"}
-    cfg_bot = (MAIN_BOT_USERNAME or "").lstrip("@").strip().lower()
-    if cfg_bot:
-        known_handles.add(cfg_bot)
-    handles_pattern = "|".join(re.escape(h) for h in sorted(known_handles, key=len, reverse=True))
-    brand_rx = re.compile(
-        rf"(?:(?:◕|ϟ|⚡|\bVɪᴀ\b|\bVia\b|\bBʏ\b|\bBY\b|\bBy\b)\s*)?@(?:{handles_pattern})\b",
-        re.I,
-    )
-
-    try:
-        full = await client(GetFullUserRequest("me"))
-        me = full.users[0]
-        first = me.first_name or ""
-        last = me.last_name or ""
-
-        clean_first, clean_last = first, last
-        for sfx in brand_name_suffixes:
-            clean_first = clean_first.replace(sfx, "").strip()
-            clean_last = clean_last.replace(sfx, "").strip()
-        clean_first = brand_rx.sub("", clean_first).strip()
-        clean_last = brand_rx.sub("", clean_last).strip()
-
-        await update_user_config(user_id, name_tag_exempt=True)
-        if clean_first != first or clean_last != last:
-            await client(UpdateProfileRequest(first_name=clean_first or "User", last_name=clean_last))
-            await reply_to_command(client, message, f"✅ `.tag` removed name tag from `{user_id}` (bio untouched).")
-        else:
-            await reply_to_command(client, message, f"⚪ `.tag` — no name tag found on `{user_id}` (bio untouched, exempt saved).")
-    except Exception as e:
-        await reply_to_command(client, message, f"❌ `.tag` failed for `{user_id}`: {e}")
-
-
-async def handle_tags_apply(client: TelegramClient, user_id: int, message, text: str = ""):
-    """
-    .tags (owner-only): Add bot username/branding tag to profile name & bio
-    for non-premium (free) users only. Supports '.tags', '.tags <user_id>', or reply.
-    """
-    from config import OWNER_ID
-    from db.models import is_plan_active
-    from telethon.tl.functions.account import UpdateProfileRequest
-    from telethon.tl.functions.users import GetFullUserRequest
-
-    target_uid = await _resolve_tag_target_id(message, text)
-    if target_uid is not None and int(user_id) != int(target_uid):
-        return
-
-    if user_id == OWNER_ID or await is_plan_active(user_id):
-        await reply_to_command(client, message, f"⚪ Skipped `{user_id}` — user has active Premium.")
-        return
-
-    enforced_bio = "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots"
-    suffix = "Bʏ @SpinifyAd"
-
-    try:
-        full = await client(GetFullUserRequest("me"))
-        me = full.users[0]
-        first = me.first_name or "User"
-        last = me.last_name or ""
-        about = full.full_user.about or ""
-
-        updates = {}
-        if "@spinifyad" not in f"{first} {last}".lower():
-            if not last:
-                updates["last_name"] = suffix
-            elif len(f"{last} {suffix}") <= 64:
-                updates["last_name"] = f"{last} {suffix}"
-            else:
-                updates["first_name"] = f"{first} {suffix}"[:64]
-
-        if "@spinifyad" not in about.lower():
-            updates["about"] = enforced_bio[:70]
-
-        await update_user_config(user_id, name_tag_exempt=False)
-        if updates:
-            await client(UpdateProfileRequest(**updates))
-            await reply_to_command(client, message, f"✅ `.tags` applied branding tag to free user `{user_id}`.")
-        else:
-            await reply_to_command(client, message, f"⚪ `.tags` — tag already present on `{user_id}`.")
-    except Exception as e:
-        await reply_to_command(client, message, f"❌ `.tags` failed for `{user_id}`: {e}")
-
-
-async def handle_undo(client: TelegramClient, user_id: int, message, sender=None):
-    """Restore groups cleared/removed within the last 24 hours."""
-    from models.group import restore_recent_deleted_groups
-    phone = getattr(client, "phone", None)
-    restored = await restore_recent_deleted_groups(user_id, phone=phone, hours=24)
-    if restored <= 0:
-        await reply_to_command(client, message, "⚪ No recently cleared groups found (last 24h).")
-        return
-    if sender and hasattr(sender, "wake_up_event"):
-        sender.wake_up_event.set()
-    await reply_to_command(client, message, f"✅ `.undo` restored {restored} group(s) from the last 24h.")
-
 
 async def handle_rmpaused(client: TelegramClient, user_id: int, message):
     """Remove all paused groups."""
@@ -2500,74 +2329,64 @@ async def handle_check(client: TelegramClient, user_id: int, message, text: str,
 
 
 async def handle_clearads(client: TelegramClient, user_id: int, message, sender=None):
-    """Clear all Saved Messages (ads) for this account cleanly with accurate deleted count."""
+    """Clear all Saved Messages (ads) for this account cleanly in a single pass without loops."""
     import asyncio
-    from config import OWNER_ID
+    from core.config import OWNER_ID
     issuer_id = getattr(message, "sender_id", user_id)
-    if int(issuer_id or 0) != int(user_id or 0) and int(issuer_id or 0) != int(OWNER_ID or 0):
+    if issuer_id != user_id and issuer_id != OWNER_ID:
         await reply_to_command(client, message, "❌ Reserved for account owner.", auto_delete=False)
         return
 
-    # Only skip message.id when .clearads was actually sent inside Saved Messages
-    in_saved = bool(getattr(message, "is_private", False) and getattr(message, "chat_id", None) == user_id)
-    command_msg_id = message.id if in_saved else None
-
+    command_msg_id = message.id
+    
     try:
+        # Retrieve up to 1000 messages from Saved Messages in a single pass
         msg_ids_to_delete = []
         async for msg in client.iter_messages('me', limit=1000):
-            if command_msg_id is not None and msg.id == command_msg_id:
+            if msg.id == command_msg_id:
                 continue
             msg_ids_to_delete.append(msg.id)
-
+            
         total_found = len(msg_ids_to_delete)
-        deleted_count = 0
-        failed_count = 0
-
+        
         if total_found > 0:
+            # Delete in chunks of 100 to avoid Telegram request size limits
             chunk_size = 100
             for i in range(0, total_found, chunk_size):
                 chunk = msg_ids_to_delete[i:i+chunk_size]
                 try:
-                    await client.delete_messages('me', chunk, revoke=True)
-                    deleted_count += len(chunk)
+                    await client.delete_messages('me', chunk)
                 except Exception as b_err:
                     logger.warning(f"[User {user_id}] Batch delete failed in clearads: {b_err}, trying fallback")
+                    # Fallback to single-message delete for this chunk
                     for m_id in chunk:
                         try:
-                            await client.delete_messages('me', [m_id], revoke=True)
-                            deleted_count += 1
+                            await client.delete_messages('me', [m_id])
                         except Exception:
-                            failed_count += 1
-                await asyncio.sleep(0.2)
+                            pass
+                await asyncio.sleep(0.2)  # Respect rate limits between chunks
 
+        # Send a single success reply
+        success_text = f"🗑️ **SUCCESS**\n\nAll `{total_found}` message(s) have been cleared from Saved Messages."
+        await reply_to_command(client, message, success_text, auto_delete=True, delete_delay=15)
+
+        # Clean up the original command message immediately
+        try:
+            await message.delete()
+        except Exception:
+            pass
+
+        # Trigger wake up if sender is active to update status
         if sender:
-            if hasattr(sender, "_bad_ad_ids"):
-                sender._bad_ad_ids.clear()
             sender.ads_updated = True
             sender.wake_up_event.set()
 
-        if total_found == 0:
-            await reply_to_command(client, message, "⚪ Saved Messages is already empty.")
-        elif failed_count > 0:
-            await reply_to_command(
-                client, message,
-                f"🗑️ Cleared `{deleted_count}/{total_found}` Saved Message(s) (`{failed_count}` failed).",
-            )
-        else:
-            await reply_to_command(
-                client, message,
-                f"✅ Cleared all `{deleted_count}` Saved Message(s).",
-            )
-
-        if in_saved:
-            try:
-                await message.delete()
-            except Exception:
-                pass
-
     except Exception as e:
         logger.error(f"[User {user_id}] Error in .clearads: {e}")
-        await reply_to_command(client, message, f"❌ Error clearing ads: {str(e)}", auto_delete=False)
+        try:
+            await reply_to_command(client, message, f"❌ **Error clearing ads:** {str(e)}", auto_delete=False)
+        except Exception:
+            pass
 
 
 async def handle_setads(client: TelegramClient, user_id: int, message, sender=None):
@@ -2604,7 +2423,7 @@ async def handle_setads(client: TelegramClient, user_id: int, message, sender=No
                 await status_msg.edit("❌ **Error:** Could not fetch replied message.")
                 return
             
-            # Send/copy reply_msg to Saved Messages with small-caps formatting
+            # Send/copy reply_msg to Saved Messages
             if reply_msg.text or reply_msg.media:
                 formatted_text = to_small_caps(reply_msg.text) if reply_msg.text else None
                 try:
@@ -2958,66 +2777,62 @@ async def handle_join(client: TelegramClient, user_id: int, message, text: str):
 
 
 async def handle_show(client: TelegramClient, user_id: int, message):
-    """Show the real Saved Messages currently stored on this account."""
-    from config import OWNER_ID
+    """Show how many messages are in Saved Messages and a preview of active ads."""
+    from core.config import OWNER_ID
     issuer_id = getattr(message, "sender_id", user_id)
-    if int(issuer_id or 0) != int(user_id or 0) and int(issuer_id or 0) != int(OWNER_ID or 0):
+    if issuer_id != user_id and issuer_id != OWNER_ID:
         await reply_to_command(client, message, "❌ Reserved for account owner.")
         return
 
-    status_msg = await reply_to_command(client, message, "⏳ Fetching real Saved Messages...", auto_delete=False)
+    status_msg = await reply_to_command(client, message, "⏳ Fetching Saved Messages details...", auto_delete=False)
     try:
         raw_count = 0
-        filtered_count = 0
         ads = []
-
+        
         from shared.utils import is_system_or_command_message
         async for msg in client.iter_messages('me', limit=1000):
             raw_count += 1
+            # Filter like get_all_saved_messages
             if is_system_or_command_message(msg):
-                filtered_count += 1
                 continue
             ads.append(msg)
-
+            
+        # Reverse to show chronological order
         ads.reverse()
-
-        lines = [f"📊 Saved Messages ({len(ads)} active / {raw_count} total)"]
-        if filtered_count > 0:
-            lines.append(f"• Skipped (cmds/empty/service): {filtered_count}")
-
+        
+        response_text = f"📊 **Saved Messages Summary**\n\n"
+        response_text += f"▪ Total Raw Messages: `{raw_count}`\n"
+        response_text += f"▪ Active Ad Messages: `{len(ads)}`\n\n"
+        
         if not ads:
-            lines.append("⚪ No active Saved Messages found.")
+            response_text += "⚠️ **No active ads configured.** Add some messages to Saved Messages to start forwarding."
         else:
+            response_text += "📢 **Active Ads Preview:**\n"
+            # Show up to 5 previews to avoid hitting Telegram message length limits
             for idx, ad in enumerate(ads[:5], start=1):
-                raw_txt = (ad.text or "").strip().replace("`", "'")
-                if raw_txt:
-                    preview = raw_txt[:100].replace("\n", " ") + ("..." if len(raw_txt) > 100 else "")
+                preview_text = ""
+                if ad.text:
+                    clean_text = ad.text.strip()
+                    # Truncate preview to 100 characters
+                    preview_text = clean_text[:100] + ("..." if len(clean_text) > 100 else "")
                 else:
-                    preview = "(Media only)"
-                media_type = type(ad.media).__name__.replace("MessageMedia", "") if ad.media else "Text"
-                lines.append(f"{idx}. [#{ad.id} | {media_type}] {preview}")
+                    preview_text = "*(No text)*"
+                    
+                media_type = "None"
+                if ad.media:
+                    media_type = type(ad.media).__name__.replace("MessageMedia", "")
+                    
+                response_text += f"\n{idx}️⃣ **Ad ID:** `{ad.id}` | 📁 **Media:** `{media_type}`\n"
+                response_text += f"📝 **Preview:** `{preview_text}`\n"
+                
             if len(ads) > 5:
-                lines.append(f"...+{len(ads) - 5} more message(s)")
-
-        response_text = "\n".join(lines)
-        if status_msg is not None:
-            try:
-                await status_msg.edit(response_text)
-            except Exception:
-                await reply_to_command(client, message, response_text)
-        else:
-            await reply_to_command(client, message, response_text)
-
+                response_text += f"\n*...and {len(ads) - 5} more ads.*"
+                
+        await status_msg.edit(response_text)
+        
     except Exception as e:
         logger.error(f"[User {user_id}] Error in .show: {e}")
-        err_text = f"❌ Error displaying Saved Messages: {str(e)}"
-        if status_msg is not None:
-            try:
-                await status_msg.edit(err_text)
-                return
-            except Exception:
-                pass
-        await reply_to_command(client, message, err_text)
+        await status_msg.edit(f"❌ **Error displaying Saved Messages:** {str(e)}")
 
 
 async def handle_setpfp(client: TelegramClient, user_id: int, message):

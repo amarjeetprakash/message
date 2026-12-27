@@ -57,228 +57,8 @@ from worker.utils import (
 from shared.telegram_error_mapper import map_telegram_error
 from shared.utils import get_telegram_client_kwargs
 active_senders = {}
-all_active_senders = {}  # {(user_id, phone): UserSender} — tracks every multi-account sender
-_group_cmd_dedupe = set()  # {(chat_id, message_id)} — prevents duplicate fan-out
 
-from worker.commands import process_command  # Owner-only .dot commands
-
-
-class _CaptureMessageProxy:
-    """
-    Captures each account's command reply without spamming the group.
-    Returns self from reply()/edit() so chained calls never crash with NoneType errors.
-    """
-
-    def __init__(self, msg):
-        self._msg = msg
-        self.replies = []
-
-    def __getattr__(self, name):
-        return getattr(self._msg, name)
-
-    async def reply(self, text="", *args, **kwargs):
-        self.replies.append(str(text).strip())
-        return self
-
-    async def edit(self, text="", *args, **kwargs):
-        if self.replies:
-            self.replies[-1] = str(text).strip()
-        else:
-            self.replies.append(str(text).strip())
-        return self
-
-    async def delete(self, *args, **kwargs):
-        return None
-
-
-# User-wide DB/settings commands: run ONCE per unique bot user_id in bulk
-# User-wide SETTINGS commands ONLY: apply once per unique bot user_id in bulk.
-# NEVER include ad/group commands here — every user's ads and groups stay 100% isolated!
-_USER_WIDE_BULK_CMDS = {
-    ".interval", ".gap", ".delay", ".shuffle", ".copymode", ".sendmode",
-    ".responder", ".pause", ".stop", ".resume", ".unpause", ".start",
-    ".pauseall", ".resumeall", ".free", ".addplan",
-    ".checkbrand", ".userstatus",
-}
-# Personal ads & groups commands: STRICTLY scoped to OWNER's own account(s) only!
-# Never broadcast across other users so owner ads/groups NEVER mix with or overwrite users' sets.
-_OWNER_PERSONAL_CMDS = {
-    ".setads", ".setad", ".addad", ".ad",
-    ".remove", ".rmad", ".delad", ".deletead", ".delads", ".rmads",
-    ".clearads", ".clearall", ".wipeall",
-    ".addgroup", ".rmgroup", ".rmpaused", ".clear",
-    ".import", ".importgroups", ".export", ".exportgroups",
-    ".join", ".joinfolder", ".addlist", ".addfolder", ".folders",
-    ".show", ".groups", ".undo", ".setpfp", ".setpic",
-}
-# Global single-shot commands: run ONCE total even when many accounts are connected
-_GLOBAL_ONCE_CMDS = {".nightmode", ".setallpfp"}
-
-
-async def broadcast_owner_group_command(origin_sender, event_message) -> int:
-    """
-    When OWNER_ID types a .dot command in a group:
-      - Personal ad/group commands (.setads, .clearads, .addgroup, .join, .clear, .undo, ...):
-        run STRICTLY on OWNER_ID's own account(s) ONLY — never affect other users' ads or groups!
-      - Global commands (.nightmode, .setallpfp): once total
-      - User-wide settings (.interval, .gap, .shuffle, .copymode, .sendmode, .pauseall, ...):
-        once per unique user_id
-      - Explicit targeted commands (.tag <id>, .tags <id>, or reply): only that target user
-      - Account-level checks/tags (.tag, .tags, .clean, .health, .check, .restart, ...):
-        once per connected account
-    Sends a single formatted summary card to LOG_CHANNEL_ID (auto-deletes in 6s).
-    """
-    import html as _html
-    from worker.utils import mask_phone, send_central_log_return_id, delete_central_log_after, build_command_summary_log
-
-    chat_id = getattr(event_message, "chat_id", None)
-    msg_id = getattr(event_message, "id", None)
-    dedupe_key = (chat_id, msg_id)
-    if dedupe_key in _group_cmd_dedupe:
-        return 0
-    _group_cmd_dedupe.add(dedupe_key)
-    if len(_group_cmd_dedupe) > 500:
-        for old_k in list(_group_cmd_dedupe)[:250]:
-            _group_cmd_dedupe.discard(old_k)
-
-    raw_text = (getattr(event_message, "text", None) or "").strip()
-    parts = raw_text.split()
-    cmd_name = parts[0].lower() if parts else ".cmd"
-
-    # Build deduplicated list of all connected bot member senders
-    seen_sessions = {}
-    for k, s in list(all_active_senders.items()):
-        if s and getattr(s, "client", None):
-            seen_sessions[(int(getattr(s, "user_id", 0) or 0), str(getattr(s, "phone", "")))] = s
-    for s in list(active_senders.values()):
-        if s and getattr(s, "client", None):
-            key = (int(getattr(s, "user_id", 0) or 0), str(getattr(s, "phone", "")))
-            seen_sessions.setdefault(key, s)
-    targets = list(seen_sessions.values()) or ([origin_sender] if origin_sender else [])
-
-    # If owner passes an explicit user_id (e.g. '.tag 12345') or replies to a specific user with .tag/.tags,
-    # target ONLY that specific user's connected account(s).
-    explicit_uid = None
-    if cmd_name in (".tag", ".tags"):
-        if len(parts) > 1 and parts[1].lstrip("-").isdigit():
-            explicit_uid = int(parts[1])
-        else:
-            try:
-                if getattr(event_message, "is_reply", False):
-                    replied = await event_message.get_reply_message()
-                    rep_uid = getattr(replied, "sender_id", None)
-                    if rep_uid and int(rep_uid) > 0:
-                        explicit_uid = int(rep_uid)
-            except Exception:
-                pass
-    if explicit_uid is not None:
-        targets = [t for t in targets if int(getattr(t, "user_id", 0) or 0) == explicit_uid]
-    elif cmd_name in _OWNER_PERSONAL_CMDS:
-        # Strictly isolate personal ads/groups commands to OWNER_ID's own account(s) only!
-        targets = [t for t in targets if OWNER_ID and int(getattr(t, "user_id", 0) or 0) == int(OWNER_ID)]
-    elif cmd_name in _GLOBAL_ONCE_CMDS and targets:
-        targets = [origin_sender if (origin_sender and origin_sender in targets) else targets[0]]
-    elif cmd_name in _USER_WIDE_BULK_CMDS and targets:
-        # Deduplicate to exactly ONE execution per unique bot user_id
-        unique_by_user = {}
-        for t in targets:
-            uid = int(getattr(t, "user_id", 0) or 0)
-            if uid not in unique_by_user:
-                unique_by_user[uid] = t
-        targets = list(unique_by_user.values())
-
-    ok_cnt, skip_cnt, fail_cnt = 0, 0, 0
-    lines = []
-
-    if explicit_uid is not None and not targets:
-        fail_cnt = 1
-        lines.append(f"❌ <code>{_html.escape(str(explicit_uid))}</code> — account not connected")
-    elif cmd_name in _OWNER_PERSONAL_CMDS and not targets:
-        skip_cnt = 1
-        lines.append(f"⚪ <code>{_html.escape(cmd_name)}</code> — owner account not connected (other users protected)")
-
-    def _clean_detail(raw: str) -> str:
-        cleaned = re.sub(r"[`*_]+", "", (raw or "").replace("\n", " ")).strip()
-        cleaned = re.sub(r"^[✅⚪❌🟢🟡🔴]\s*", "", cleaned).strip()
-        return cleaned[:85] or "Executed"
-
-    for target in targets:
-        if not target or not getattr(target, "client", None):
-            continue
-        label = f"{target.user_id} ({mask_phone(getattr(target, 'phone', ''))})"
-        if not target.client.is_connected():
-            fail_cnt += 1
-            lines.append(f"❌ <code>{_html.escape(label)}</code> — disconnected")
-            continue
-
-        proxy = _CaptureMessageProxy(event_message)
-        try:
-            handled = await process_command(
-                target.client,
-                target.user_id,
-                proxy,
-                sender=target,
-                actor_id=OWNER_ID,
-            )
-            if not handled:
-                skip_cnt += 1
-                lines.append(f"⚪ <code>{_html.escape(label)}</code> — ignored / unknown cmd")
-                continue
-
-            raw_out = proxy.replies[-1] if proxy.replies else "Executed"
-            low = raw_out.lower()
-            if raw_out.startswith("❌") or "failed" in low or "error:" in low:
-                icon = "❌"
-                fail_cnt += 1
-            elif raw_out.startswith("⚪") or "skipped" in low or "already" in low or "no name tag" in low:
-                icon = "⚪"
-                skip_cnt += 1
-            else:
-                icon = "✅"
-                ok_cnt += 1
-            lines.append(f"{icon} <code>{_html.escape(label)}</code> — {_html.escape(_clean_detail(raw_out))}")
-        except Exception as exc:
-            fail_cnt += 1
-            lines.append(f"❌ <code>{_html.escape(label)}</code> — {_html.escape(str(exc)[:70])}")
-            logger.warning(f"Broadcast dot-cmd failed on {label}: {exc}")
-
-    summary = build_command_summary_log(
-        cmd_name=cmd_name,
-        chat_id=chat_id,
-        ok_cnt=ok_cnt,
-        skip_cnt=skip_cnt,
-        fail_cnt=fail_cnt,
-        lines=lines,
-    )
-
-    try:
-        log_msg_id = await send_central_log_return_id(summary)
-        if log_msg_id:
-            logger.info(f"Sent owner command log card for {cmd_name} (msg_id={log_msg_id}, total={ok_cnt + skip_cnt + fail_cnt})")
-            asyncio.create_task(delete_central_log_after(log_msg_id, 6))
-        else:
-            logger.warning(
-                f"Could not deliver {cmd_name} summary to LOG_CHANNEL_ID "
-                f"(check LOG_CHANNEL_ID & Main Bot admin rights in log channel)."
-            )
-    except Exception as log_err:
-        logger.error(f"Failed to send command summary to log channel: {log_err}")
-
-    # Auto-delete the owner's .dot command message from the group after 6 seconds
-    async def _delete_cmd_later():
-        await asyncio.sleep(6)
-        try:
-            await event_message.delete()
-        except Exception:
-            try:
-                if origin_sender and getattr(origin_sender, "client", None) and chat_id and msg_id:
-                    await origin_sender.client.delete_messages(chat_id, [msg_id])
-            except Exception:
-                pass
-
-    asyncio.create_task(_delete_cmd_later())
-
-    return ok_cnt + skip_cnt + fail_cnt
+# Dot commands removed — actions run via Main Bot buttons (shared/action_bridge.py)
 
 logger = logging.getLogger(__name__)
 _cached_global_settings = None
@@ -342,43 +122,6 @@ class AdaptiveDelayController:
         if self.success_streak >= 10 and self.multiplier > 1.0:
             self.multiplier = max(1.0, self.multiplier * 0.9)
             self.success_streak = 0
-
-
-def _get_warmup_profile(connected_at) -> tuple:
-    """
-    Option 4 — Account Warm-Up Ramp based on account age.
-    Returns (stage_label, daily_cap, min_group_gap_seconds).
-      Day 1–2  (<2d):  20 ads/day, min 45s gap
-      Day 3–5  (2–5d): 50 ads/day, min 30s gap
-      Day 6+   (>=6d or unknown legacy): unlimited, normal gap
-    """
-    if not connected_at or not isinstance(connected_at, datetime):
-        return ("mature", 0, 0)
-    age_days = (datetime.utcnow() - connected_at).total_seconds() / 86400.0
-    if age_days < 2.0:
-        return ("warmup_d1_2", 20, 45)
-    if age_days < 5.0:
-        return ("warmup_d3_5", 50, 30)
-    return ("mature", 0, 0)
-
-
-def _get_active_hours_multiplier(night_mode_active: bool) -> float:
-    """
-    Option 5 — Human-like Active Hours pacing multiplier (IST).
-      Night mode (00:00–06:00 IST or forced on): 2.5× slower
-      Shoulder hours (06:00–09:00 / 23:00–00:00 IST): 1.25× gentle pacing
-      Peak hours (09:00–23:00 IST): 1.0× normal speed
-    """
-    if night_mode_active:
-        return 2.5
-    try:
-        from worker.utils import IST
-        hr = datetime.now(IST).hour
-        if 6 <= hr < 9 or hr == 23:
-            return 1.25
-    except Exception:
-        pass
-    return 1.0
 
 
 class UserSender:
@@ -623,20 +366,16 @@ class UserSender:
 
             if not is_paid_upgrade:
                 # ── FREE USER ENFORCEMENT ──
-                user_cfg = await self._get_cached_config()
-                name_tag_exempt = bool(user_cfg.get("name_tag_exempt", False))
+                # 1. Enforce name suffix for free users
+                new_first = clean_first or "User"
+                if clean_last:
+                    new_last = f"{clean_last} {suffix}"
+                else:
+                    new_last = suffix
 
-                # 1. Enforce name suffix for free users (unless exempted by owner .tag)
-                if not name_tag_exempt:
-                    new_first = clean_first or "User"
-                    if clean_last:
-                        new_last = f"{clean_last} {suffix}"
-                    else:
-                        new_last = suffix
-
-                    if new_first != first_name or new_last != last_name:
-                        self.logger.info(f"Enforcing Free Profile Name Suffix: '{new_first}' '{new_last}'")
-                        await self.client(UpdateProfileRequest(first_name=new_first, last_name=new_last))
+                if new_first != first_name or new_last != last_name:
+                    self.logger.info(f"Enforcing Free Profile Name Suffix: '{new_first}' '{new_last}'")
+                    await self.client(UpdateProfileRequest(first_name=new_first, last_name=new_last))
 
                 # 2. Enforce free bio
                 if enforced_bio not in about:
@@ -657,7 +396,15 @@ class UserSender:
                         self.logger.info(f"Enforcing Free Bio: '{new_bio}'")
                         await self.client(UpdateProfileRequest(about=new_bio))
                 
-                # Promo PFP enforcement disabled per owner preference.
+                # 3. Enforce PFP assignment for free users (if user has no profile photo)
+                try:
+                    photos = await self.client.get_profile_photos('me', limit=1)
+                    if not photos:
+                        self.logger.info("Free user has no profile photo, setting promo PFP from pool...")
+                        from shared.pfp_manager import set_client_profile_photo
+                        await set_client_profile_photo(self.client)
+                except Exception as pfp_err:
+                    self.logger.warning(f"Error checking/setting PFP for free user: {pfp_err}")
             else:
                 # ── PREMIUM USER CLEANUP ──
                 # Premium users have full freedom to change/keep their own custom profile photo, name & bio
@@ -754,7 +501,6 @@ class UserSender:
             return
 
         self.error_streak = session_data.get("error_streak", 0)
-        self.connected_at = session_data.get("connected_at") or session_data.get("created_at")
 
         session_string = session_data.get("session_string", "")
         if len(session_string) < 50:  # Valid Telethon StringSession strings are very long
@@ -797,12 +543,10 @@ class UserSender:
 
         # ── Phase 2: Run session (no semaphore — slot is already freed) ─────
         active_senders[self.user_id] = self
-        all_active_senders[(self.user_id, self.phone)] = self
         try:
             await self._run_session()
         finally:
             active_senders.pop(self.user_id, None)
-            all_active_senders.pop((self.user_id, self.phone), None)
 
     async def _connect_and_authenticate(self) -> bool:
         """
@@ -876,74 +620,40 @@ class UserSender:
                         return
                     
                     text = (event.message.text or "").strip()
-
-                    # 1. Owner-only .dot commands (regular users remain button-driven)
-                    if text.startswith(".") and OWNER_ID and int(self.user_id or 0) == int(OWNER_ID):
-                        if event.is_group:
-                            self.logger.info(f"Owner group broadcast dot-command: {text.split()[0]}")
-                            n = await broadcast_owner_group_command(self, event.message)
-                            self.logger.info(f"Broadcast executed across {n} connected account(s).")
-                        else:
-                            self.logger.info(f"Owner dot-command: {text.split()[0]}")
-                            await process_command(self.client, self.user_id, event.message, sender=self, actor_id=self.user_id)
-                        return
-
-                    # 2. Handle New Ads (sent or forwarded directly to Saved Messages)
-                    is_saved = False
-                    me_id = getattr(self, '_my_user_id', None)
-                    if me_id is not None and event.chat_id == me_id:
-                        is_saved = True
-                    else:
+                    
+                    # 2. Handle New Ads (sent to Saved Messages)
+                    chat = await event.get_chat()
+                    is_saved = getattr(chat, 'is_self', False)
+                    if not is_saved:
                         try:
-                            chat = await event.get_chat()
-                            is_saved = bool(getattr(chat, 'is_self', False))
+                            me = await self.client.get_me()
+                            is_saved = event.chat_id == me.id
                         except Exception:
                             pass
-                        if not is_saved:
-                            try:
-                                me = await self.client.get_me()
-                                self._my_user_id = me.id
-                                is_saved = event.chat_id == me.id
-                            except Exception:
-                                pass
                     
                     if is_saved:
-                        from shared.utils import is_system_or_command_message
-                        if not is_system_or_command_message(event.message):
-                            if not hasattr(self, '_active_ad_ids'):
-                                self._active_ad_ids = set()
-                            if getattr(event.message, 'id', None) is not None:
-                                self._active_ad_ids.add(event.message.id)
-                            self.logger.info("New ad detected in Saved Messages! Reloading ads real-time...")
-                            self.ads_updated = True
-                            self.wake_up_event.set()
+                        self.logger.info("New ad detected in Saved Messages! Reloading ads real-time...")
+                        self.ads_updated = True
+                        self.wake_up_event.set()
 
                 except Exception as e:
                     self.logger.error(f"Outgoing handler error: {e}")
 
-            # Handler 2: Deleted messages (ONLY react to real Saved Messages ad deletions,
-            # NOT every DM/basic-group delete where Telethon sets chat_id=None!)
+            # Handler 2: Deleted messages (detect when ads are removed from Saved Messages)
             @self.client.on(events.MessageDeleted())
             async def deleted_handler(event):
-                """Handle deleted messages strictly in Saved Messages."""
+                """Handle deleted messages in Saved Messages."""
                 try:
                     chat_id = getattr(event, 'chat_id', None)
-                    deleted_ids = set(getattr(event, 'deleted_ids', None) or [])
-                    active_ad_ids = getattr(self, '_active_ad_ids', set())
                     is_saved = False
-
                     if chat_id is not None:
                         try:
-                            me_id = getattr(self, '_my_user_id', None)
-                            if me_id is None:
-                                me = await self.client.get_me()
-                                me_id = me.id
-                                self._my_user_id = me_id
-                            if chat_id == me_id:
+                            me = await self.client.get_me()
+                            if chat_id == me.id:
                                 is_saved = True
                         except Exception:
                             pass
-                    elif deleted_ids and active_ad_ids and (deleted_ids & active_ad_ids):
+                    else:
                         is_saved = True
 
                     if is_saved:
@@ -985,17 +695,7 @@ class UserSender:
                         
                     text = event.message.text.strip()
                     sender_id = event.sender_id
-
-                    # 1. Owner-only incoming .dot commands (group broadcasts to ALL accounts & groups)
-                    if text.startswith(".") and OWNER_ID and int(sender_id or 0) == int(OWNER_ID):
-                        if event.is_group:
-                            self.logger.info(f"Owner remote group broadcast dot-command from {sender_id}: {text.split()[0]}")
-                            await broadcast_owner_group_command(self, event.message)
-                        else:
-                            self.logger.info(f"Owner remote dot-command from {sender_id}: {text.split()[0]}")
-                            await process_command(self.client, self.user_id, event.message, sender=self, actor_id=sender_id)
-                        return
-
+                    
                     # 2. Handle Auto-Responder (Private messages only)
                     if event.is_private:
                         await self.handle_auto_reply(event)
@@ -1010,15 +710,10 @@ class UserSender:
             # Only done once per session lifetime — not every cycle.
             try:
                 self.logger.info("📂 Priming dialog cache...")
-                async for dialog in self.client.iter_dialogs(limit=1000):
-                    try:
-                        d_peer_id = utils.get_peer_id(dialog.entity)
-                        self._entity_cache[d_peer_id] = dialog.entity
-                    except Exception:
-                        pass
-                    self._entity_cache[dialog.id] = dialog.entity
+                async for _ in self.client.iter_dialogs(limit=300):
+                    pass
                 self._dialogs_primed = True
-                self.logger.info(f"✅ Dialog cache primed ({len(self._entity_cache)} entries)")
+                self.logger.info("✅ Dialog cache primed")
             except Exception as e:
                 self.logger.warning(f"Dialog priming failed (non-fatal): {e}")
 
@@ -1155,9 +850,10 @@ class UserSender:
                 self.responder_cache = {k: v for k, v in self.responder_cache.items() if now - v < 14400}
             
             is_premium = await self._cached_is_plan_active()
-            reply_text = (config.get("auto_reply_text") or "").strip() if is_premium else (DEFAULT_AD_MESSAGE or "").strip()
-            if not reply_text:
-                return
+            if is_premium:
+                reply_text = config.get("auto_reply_text", "Hello! Thanks for your message.")
+            else:
+                reply_text = DEFAULT_AD_MESSAGE
 
             self.logger.info(f"Sending auto-reply to {sender_id}")
             await event.reply(reply_text)
@@ -1230,47 +926,16 @@ class UserSender:
                     await asyncio.sleep(120)
                     continue
                 
-                # 0b. Option 5 — Light extra stagger (WorkerManager already staggers startup 1–15s)
-                if not getattr(self, "_first_cycle_staggered", False):
-                    self._first_cycle_staggered = True
-                    stagger_s = random.uniform(0.5, 4.0)
-                    await asyncio.sleep(stagger_s)
-                    if not self.running:
-                        break
-
-                # 0c. Option 4 — Account Warm-Up Ramp (auto-protects newly connected accounts)
-                warmup_stage, warmup_daily_cap, warmup_min_gap = _get_warmup_profile(getattr(self, "connected_at", None))
-                if warmup_daily_cap > 0:
-                    try:
-                        from db.database import get_database as _get_wu_db
-                        _wu_db = _get_wu_db()
-                        since_24h = datetime.utcnow() - timedelta(hours=24)
-                        sent_today = await _wu_db.send_logs.count_documents({
-                            "user_id": self.user_id,
-                            "phone": self.phone,
-                            "status": "success",
-                            "sent_at": {"$gte": since_24h},
-                        })
-                        if sent_today >= warmup_daily_cap:
-                            self.logger.info(
-                                f"🧊 Warm-Up ({warmup_stage}) daily cap reached ({sent_today}/{warmup_daily_cap}). Resting 30m..."
-                            )
-                            await self.update_status(f"Warm-Up Cap ({sent_today}/{warmup_daily_cap})")
-                            await asyncio.sleep(1800)
-                            continue
-                    except Exception as wu_err:
-                        self.logger.debug(f"Warm-up cap check skipped: {wu_err}")
-
                 # 1. Check plan validity
                 is_premium = await self._cached_is_plan_active()
                 
-                # 2. Option 5 — Active hours + Night Mode pacing (slows down smoothly instead of stopping)
-                night_mode_active = await is_night_mode()
-                night_mult = _get_active_hours_multiplier(night_mode_active)
-                if night_mode_active:
-                    self.logger.info("🌙 Night Mode active — slowing sending speed (2.5x).")
-                elif night_mult > 1.0:
-                    self.logger.info(f"🌅 Shoulder hours pacing active ({night_mult}x).")
+                # 2. Check night mode
+                if await is_night_mode():
+                    wait_seconds = seconds_until_morning()
+                    self.logger.info(f"Auto-Night mode, sleeping {format_time_remaining(wait_seconds)}...")
+                    await self.update_status("Night Mode")
+                    await asyncio.sleep(min(wait_seconds, 3600))
+                    continue
                 
                 # 3. Get groups — smart assignment
                 all_raw_groups = await get_user_groups(self.user_id, enabled_only=True)
@@ -1323,7 +988,7 @@ class UserSender:
                 if not is_premium:
                     copy_mode = False
                     shuffle_mode = False
-                    interval_minutes = 15
+                    interval_minutes = 20
                     send_mode = "sequential"
                     group_gap = GROUP_GAP_SECONDS
                     msg_gap = MESSAGE_GAP_SECONDS
@@ -1335,9 +1000,8 @@ class UserSender:
                     group_gap = int(config.get("group_gap") or GROUP_GAP_SECONDS)
                     msg_gap = int(config.get("message_gap") or MESSAGE_GAP_SECONDS)
                 
-                effective_group_gap = max(group_gap, warmup_min_gap) if warmup_min_gap > 0 else group_gap
-                self.adaptive_group_gap.base_gap = int(round(effective_group_gap * night_mult))
-                self.adaptive_msg_gap.base_gap = int(round(msg_gap * night_mult))
+                self.adaptive_group_gap.base_gap = group_gap
+                self.adaptive_msg_gap.base_gap = msg_gap
                 
                 if shuffle_mode:
                     self.logger.info("🔀 Shuffle Mode: Randomized group order.")
@@ -1346,13 +1010,8 @@ class UserSender:
                 # Re-prime dialogs only if initial priming failed
                 if not self._dialogs_primed:
                     try:
-                        async for dialog in self.client.iter_dialogs(limit=1000):
-                            try:
-                                d_peer_id = utils.get_peer_id(dialog.entity)
-                                self._entity_cache[d_peer_id] = dialog.entity
-                            except Exception:
-                                pass
-                            self._entity_cache[dialog.id] = dialog.entity
+                        async for _ in self.client.iter_dialogs(limit=300):
+                            pass
                         self._dialogs_primed = True
                     except Exception:
                         pass
@@ -1397,7 +1056,6 @@ class UserSender:
                 success_count = 0
                 failed_count = 0
                 skipped_count = 0
-                skip_reasons = {}
                 health_success = 0
                 health_failed = 0
                 
@@ -1424,8 +1082,8 @@ class UserSender:
                 async def update_progress_msg(index: int, current_chat_title: Optional[str] = None, completed: bool = False):
                     nonlocal last_progress_edit_time
                     now_time = time.time()
-                    # Throttle edits to 15s to avoid Bot API 429 limits (always emit first/last/completed)
-                    if not completed and index > 0 and index < total_tasks and now_time - last_progress_edit_time < 15.0:
+                    # Throttle edits to at least 2 seconds, except for critical updates (first, last, completed)
+                    if not completed and index > 0 and index < total_tasks and now_time - last_progress_edit_time < 2.0:
                         return
                     
                     report_text = build_progress_bar_report(
@@ -1446,9 +1104,6 @@ class UserSender:
                             
                     last_progress_edit_time = now_time
 
-                from db.database import get_database as _get_cycle_db
-                _cycle_db = _get_cycle_db()
-
                 # 5. Process tasks with adaptive delays
                 for i, (msg, group) in enumerate(tasks):
                     if not self.running: break
@@ -1459,31 +1114,21 @@ class UserSender:
                         self.wake_up_event.clear()
                         break
 
-                    # Dynamically adjust pacing for active hours / night mode mid-cycle
-                    if i % 10 == 0 and i > 0:
-                        night_now = await is_night_mode()
-                        night_mult = _get_active_hours_multiplier(night_now)
-                        self.adaptive_group_gap.base_gap = int(round(effective_group_gap * night_mult))
-                        self.adaptive_msg_gap.base_gap = int(round(msg_gap * night_mult))
+                    # Night mode check every 10 tasks
+                    if i % 10 == 0 and i > 0 and await is_night_mode():
+                        self.logger.info("🌙 Night Mode detected mid-cycle. Pausing...")
+                        break
                     
-                    # Fast-skip ads already proven deleted/broken earlier in this cycle
-                    if msg.id in getattr(self, "_bad_ad_ids", ()):
-                        skipped_count += 1
-                        skip_reasons["bad_ad"] = skip_reasons.get("bad_ad", 0) + 1
-                        continue
-
                     chat_id = group.get("chat_id")
                     chat_title = group.get('chat_title', 'Unknown')
                     
-                    # V6: Lightweight real-time pause/remove check (scoped to this account_phone)
-                    group_q = {"user_id": self.user_id, "chat_id": chat_id}
-                    if group.get("account_phone"):
-                        group_q["account_phone"] = group["account_phone"]
-                    _curr_group = await _cycle_db.groups.find_one(group_q, {"enabled": 1})
+                    # V6: Real-time pause/remove check
+                    from db.database import get_database
+                    _db = get_database()
+                    _curr_group = await _db.groups.find_one({"user_id": self.user_id, "chat_id": chat_id})
                     if not _curr_group or not _curr_group.get("enabled", True):
                         self.logger.info(f"⏭️ Group {chat_title} paused/removed during cycle. Skipping.")
                         skipped_count += 1
-                        skip_reasons["paused_or_removed"] = skip_reasons.get("paused_or_removed", 0) + 1
                         await update_progress_msg(i + 1)
                         continue
 
@@ -1514,8 +1159,9 @@ class UserSender:
                         if elapsed < target_gap:
                             sleep_time = target_gap - elapsed
                             sleep_start = datetime.utcnow()
-                            await self.update_status(f"{gap_type} ({int(sleep_time)}s)")
                             while (datetime.utcnow() - sleep_start).total_seconds() < sleep_time and self.running:
+                                rem_s = int(sleep_time - (datetime.utcnow() - sleep_start).total_seconds())
+                                await self.update_status(f"{gap_type} ({rem_s}s)")
                                 chunk = min(10.0, max(0.5, sleep_time - (datetime.utcnow() - sleep_start).total_seconds()))
                                 try:
                                     self.wake_up_event.clear()
@@ -1554,22 +1200,16 @@ class UserSender:
                         health_success += 1
                         self.message_counter += 1
                         
-                        # Organic Stealth Rest Break: take a natural 30-50s pause every 30 sends
-                        if self.message_counter > 0 and self.message_counter % 30 == 0:
-                            rest_s = random.randint(30, 50)
+                        # Organic Stealth Rest Break: take a natural 60-90s pause every 25 sends
+                        if self.message_counter > 0 and self.message_counter % 25 == 0:
+                            rest_s = random.randint(60, 90)
                             self.logger.info(f"☕ Organic rest break ({rest_s}s) after {self.message_counter} total sends...")
                             await self.update_status(f"Coffee Break ({rest_s}s)")
                             await asyncio.sleep(rest_s)
                     else:
-                        outcome = getattr(self, "_last_send_outcome", "error")
-                        if outcome in ("group_removed", "skipped"):
-                            # Cleaning dead/muted groups or skipping slowmode/bad ads is NOT an account failure
-                            skipped_count += 1
-                            skip_reasons[outcome] = skip_reasons.get(outcome, 0) + 1
-                        else:
-                            failed_groups.append(chat_title)
-                            failed_count += 1
-                            health_failed += 1
+                        failed_groups.append(chat_title)
+                        failed_count += 1
+                        health_failed += 1
                     
                     # Check account health and take a break if weak mid-cycle
                     is_weak, reason = await self.check_account_health(health_success, health_failed)
@@ -1602,11 +1242,11 @@ class UserSender:
                 await update_progress_msg(total_tasks, completed=True)
                 
                 # 6. Cycle complete — metrics and report
-                # Enforce fixed 15 min interval for free users (slowed in Night Mode / shoulder hours)
+                # Enforce fixed 20 min interval for free users
                 if not is_premium:
-                    actual_interval = int(round(15 * night_mult))
+                    actual_interval = 20
                 else:
-                    actual_interval = int(round(max(interval_minutes, MIN_INTERVAL_MINUTES) * night_mult))
+                    actual_interval = max(interval_minutes, MIN_INTERVAL_MINUTES)
                 cycle_duration = (datetime.utcnow() - self._cycle_start_time).total_seconds()
                 self._last_cycle_duration = cycle_duration
                 
@@ -1648,10 +1288,9 @@ class UserSender:
                     )
                     asyncio.create_task(send_central_log(report))
                 
-                reason_str = f" {skip_reasons}" if skip_reasons else ""
                 self.logger.info(
                     f"✅ Cycle done in {cycle_duration:.0f}s | "
-                    f"✓{len(success_groups)} ✗{len(failed_groups)} skip={skipped_count}{reason_str} | "
+                    f"✓{len(success_groups)} ✗{len(failed_groups)} | "
                     f"Next in {actual_interval}m"
                 )
                 
@@ -1667,11 +1306,15 @@ class UserSender:
                     except Exception as e:
                         self.logger.warning(f"Group recovery check failed: {e}")
                 
-                # 7. Option 5 — Wait for next cycle with proportional human-like jitter (±15–18%)
-                base_wait = actual_interval * 60
-                wait_seconds = max(60, int(round(base_wait * random.uniform(0.85, 1.18))))
+                # 7. Wait for next cycle
+                # Add random cycle start jitter (+/- 2 minutes) to make the schedule look organic
+                jitter = random.randint(-120, 120)
+                wait_seconds = max(60, (actual_interval * 60) + jitter)
                 elapsed = 0
                 while elapsed < wait_seconds and self.running:
+                    if await is_night_mode():
+                        break
+                    
                     # Check if global branding check was requested by admin
                     global_settings = await get_cached_global_settings()
                     force_check_at = global_settings.get("force_branding_check_at")
@@ -1704,24 +1347,72 @@ class UserSender:
     
     async def get_all_saved_messages(self) -> list:
         """
-        Read-only fetch of user's Saved Messages (excluding commands, status replies, and empty/service messages).
-        NEVER modifies, overwrites, inserts DEFAULT_AD_MESSAGE, or deletes anything in Saved Messages.
+        Fetch ALL Saved Messages (excluding command messages, status responses, and service messages).
+        Enforces default message policy:
+        - If NO custom ad is set by user, set default ad message in Saved Messages.
+        - If custom ad IS set by user, remove the default ad message from Saved Messages.
+        - Automatically purges any stray bot status/system messages from Saved Messages.
         """
         try:
-            messages = []
+            default_text = DEFAULT_AD_MESSAGE.strip()
+            raw_messages = []
+            stray_system_msg_ids = []
+
             from shared.utils import is_system_or_command_message
 
             async for msg in self.client.iter_messages('me', limit=100):
                 if is_system_or_command_message(msg):
+                    # Delete stray status/reply messages so they don't linger in Saved Messages
+                    msg_text = (msg.text or "").strip()
+                    if msg_text and not msg_text.startswith("."):
+                        stray_system_msg_ids.append(msg.id)
                     continue
-                if msg.id in getattr(self, "_bad_ad_ids", ()):
-                    continue
-                if not ((msg.text or "").strip() or getattr(msg, "media", None)):
-                    continue
-                messages.append(msg)
+                    
+                raw_messages.append(msg)
 
+            # Purge any stray system/status messages left in Saved Messages
+            if stray_system_msg_ids:
+                try:
+                    self.logger.info(f"Purging {len(stray_system_msg_ids)} stray status/system message(s) from Saved Messages: {stray_system_msg_ids}")
+                    await self.client.delete_messages('me', stray_system_msg_ids)
+                except Exception as clean_err:
+                    self.logger.warning(f"Error purging stray system messages from Saved Messages: {clean_err}")
+
+            default_msgs = []
+            custom_msgs = []
+            for msg in raw_messages:
+                msg_text = (msg.text or "").strip()
+                if msg_text == default_text or "This is an automated advertising bot." in msg_text or "I am Free Message Bot" in msg_text:
+                    default_msgs.append(msg)
+                else:
+                    custom_msgs.append(msg)
+
+            # Rule 1: Custom message(s) set by user AND default message exists -> Remove default message(s)
+            if custom_msgs and default_msgs:
+                to_delete = [m.id for m in default_msgs]
+                self.logger.info(f"Custom ad set by user. Auto-removing default message (ID(s): {to_delete})...")
+                try:
+                    await self.client.delete_messages('me', to_delete)
+                except Exception as del_err:
+                    self.logger.warning(f"Error deleting default ad message: {del_err}")
+                messages = custom_msgs
+                messages.reverse()
+                return messages
+
+            # Rule 2: No custom messages AND no default message exists -> Set default message
+            if not custom_msgs and not default_msgs:
+                self.logger.info("No ad message set by user. Setting default message in Saved Messages...")
+                try:
+                    new_def_msg = await self.client.send_message('me', DEFAULT_AD_MESSAGE)
+                    messages = [new_def_msg]
+                    return messages
+                except Exception as send_err:
+                    self.logger.error(f"Error setting default ad message: {send_err}")
+                    return []
+
+            # Rule 3: Returning existing active messages
+            messages = custom_msgs if custom_msgs else default_msgs
             messages.reverse()
-            self._active_ad_ids = {m.id for m in messages if getattr(m, "id", None) is not None}
             return messages
         except Exception as e:
             logger.error(f"[User {self.user_id}] Error fetching saved messages: {e}")
@@ -1734,14 +1425,9 @@ class UserSender:
         Saves failures to self._failed_entities to avoid redundant iter_dialogs calls.
         Returns the entity if found/valid, or None (logging and marking group failure in DB).
         """
-        # 1. Check positive cache (raw ID & -100 supergroup prefix)
+        # 1. Check positive cache
         if chat_id in self._entity_cache:
             return self._entity_cache[chat_id]
-        if isinstance(chat_id, int) and chat_id > 0:
-            prefixed = int(f"-100{chat_id}")
-            if prefixed in self._entity_cache:
-                self._entity_cache[chat_id] = self._entity_cache[prefixed]
-                return self._entity_cache[prefixed]
             
         # 2. Check negative cache (cooldown: 1 hour)
         now = datetime.utcnow()
@@ -1793,35 +1479,29 @@ class UserSender:
             asyncio.create_task(self.log_send(chat_id, message_id, "removed", f"Pre-check: {err_name}"))
             return None
         except ValueError:
-            # Private group not in cache — scan dialogs (limit=1000) and cache ALL dialogs in one pass
+            # Private group not in cache — scan dialogs to find it
             self.logger.info(f"Entity not cached for {chat_id}, scanning dialogs...")
             try:
                 entity = None
-                async for dialog in self.client.iter_dialogs(limit=1000):
-                    try:
-                        d_peer_id = utils.get_peer_id(dialog.entity) if hasattr(utils, 'get_peer_id') else dialog.id
-                        self._entity_cache[d_peer_id] = dialog.entity
-                    except Exception:
-                        d_peer_id = dialog.id
-                    self._entity_cache[dialog.id] = dialog.entity
-                    if (entity is None and (
-                        dialog.id == chat_id or 
+                async for dialog in self.client.iter_dialogs(limit=300):
+                    d_peer_id = utils.get_peer_id(dialog.entity) if hasattr(utils, 'get_peer_id') else dialog.id
+                    if (dialog.id == chat_id or 
                         d_peer_id == chat_id or 
                         str(dialog.id) == str(chat_id) or 
                         (isinstance(chat_id, int) and str(dialog.id) == f"-100{chat_id}") or
-                        str(dialog.id).endswith(str(abs(chat_id)))
-                    )):
+                        str(dialog.id).endswith(str(abs(chat_id)))):
                         entity = dialog.entity
+                        break
                 if entity:
                     self._entity_cache[chat_id] = entity
                     return entity
                 else:
                     raise ValueError("Not found in dialogs either")
             except Exception as dial_e:
-                self.logger.warning(f"🗑 Entity not found for {chat_title} ({chat_id}): {dial_e}. Auto-removing.")
+                self.logger.warning(f"Could not resolve entity for {chat_title} ({chat_id}): {dial_e}. Marking failing.")
                 self._failed_entities[chat_id] = (now, f"Value/Dialog error: {dial_e}")
-                asyncio.create_task(remove_group(self.user_id, chat_id))
-                asyncio.create_task(self.log_send(chat_id, message_id, "removed", f"Entity not found: {dial_e}"))
+                asyncio.create_task(mark_group_failing(self.user_id, chat_id, f"Entity error: {dial_e}"))
+                asyncio.create_task(self.log_send(chat_id, message_id, "failed", f"Entity error: {dial_e}"))
                 return None
         except Exception as e:
             self.logger.warning(f"Could not resolve entity for {chat_id}: {e}")
@@ -1933,9 +1613,40 @@ class UserSender:
             return f"{full_name} Bʏ @SpinifyAd (ID: {self.user_id})"
 
     async def log_send(self, chat_id: int, saved_msg_id: int, status: str = "success", error: Optional[str] = None):
-        """Log sending attempt to DB. Central log channel receives clean cycle/progress cards only."""
+        """Log sending attempt in DB and notify central log channel."""
         await db_log_send(self.user_id, chat_id, saved_msg_id, status, error, phone=self.phone)
-        return
+        
+        if status == "removed":
+            return
+            
+        emoji = "🟢" if status == "success" else "🔴" if status in ("failed", "error", "removed", "failing") else "🟡"
+        msg_status = status.upper()
+        
+        chat_title = "Unknown"
+        if chat_id in self._entity_cache:
+            entity = self._entity_cache[chat_id]
+            chat_title = getattr(entity, 'title', None) or getattr(entity, 'first_name', None) or "Unknown"
+            
+        user_label = await self.get_user_label()
+
+        # Notify central LOG_CHANNEL_ID (using HTML format for the bot)
+        try:
+            chat_info_html = f"Chat: <code>{chat_id}</code>" if chat_title == "Unknown" else f"Group: <b>{chat_title}</b> (<code>{chat_id}</code>)"
+            central_log_text = (
+                f"{emoji} <b>[LOG ENTRY]</b> {msg_status}\n"
+                f"├ User: <b>{user_label}</b>\n"
+                f"├ {chat_info_html}\n"
+                f"├ Saved Msg ID: <code>{saved_msg_id}</code>\n"
+            )
+            if error:
+                central_log_text += f"└ Error: <code>{error}</code>"
+            else:
+                central_log_text += f"└ Action completed successfully."
+                
+            from worker.utils import send_central_log
+            asyncio.create_task(send_central_log(central_log_text))
+        except Exception as cle:
+            self.logger.warning(f"Failed to send to central log channel: {cle}")
 
 
     async def forward_single_message(self, message, group: dict, copy_mode: bool = False) -> tuple:
@@ -1945,13 +1656,11 @@ class UserSender:
         """
         chat_id = group.get("chat_id")
         chat_title = group.get("chat_title", "Unknown")
-        self._last_send_outcome = "error"
         
         try:
             # ── STEP 1: Pre-validate entity (PREVENTS most errors) ──────────
             entity = await self._resolve_entity(chat_id, chat_title, message.id)
             if not entity:
-                self._last_send_outcome = "group_removed"
                 return (False, False, 0)
             
             # ── V6 Stealth: Read History Simulation ──────────────────────
@@ -1997,100 +1706,57 @@ class UserSender:
             from shared.utils import is_system_or_command_message
             if is_system_or_command_message(message):
                 self.logger.warning(f"Safeguard triggered: prevented system/status message {getattr(message, 'id', '')} from being forwarded to {chat_title}")
-                self._last_send_outcome = "skipped"
                 return (False, False, 0)
 
             if not message.text and not message.media:
                 self.logger.warning("Skipping empty message")
-                self._last_send_outcome = "skipped"
                 return (False, False, 0)
 
-            # Get daily sequence number for ad (small-caps formatting preserved)
+            # Get daily sequence number for ad
             seq_num = await get_next_ad_sequence_number(self.user_id, self.phone)
             from shared.utils import to_small_caps
             orig_text = to_small_caps(message.text or "")
             ad_text = (orig_text + f"\n\nID = #{seq_num}") if orig_text else f"ID = #{seq_num}"
 
-            # Only reuse original formatting_entities if UTF-16 length matches after transformation
-            safe_entities = None
-            if orig_text and message.entities:
-                try:
-                    raw_u16 = len((message.text or "").encode("utf-16-le")) // 2
-                    new_u16 = len(orig_text.encode("utf-16-le")) // 2
-                    if raw_u16 == new_u16:
-                        safe_entities = message.entities
-                except Exception:
-                    safe_entities = None
-
-            # Try forwarding directly from Saved Messages when copy_mode=False;
-            # fall back cleanly to copy send_message if forwarding is restricted or topic_id is set.
-            forwarded_ok = False
-            if not copy_mode and not topic_id:
-                try:
-                    await self.client.forward_messages(
-                        entity=entity,
-                        messages=message.id,
-                        from_peer='me',
-                    )
-                    forwarded_ok = True
-                except RPCError as fwd_err:
-                    fwd_str = str(fwd_err).upper()
-                    if any(k in fwd_str for k in ("CHAT_FORWARDS_RESTRICTED", "FORWARDS_RESTRICTED", "MESSAGE_ID_INVALID", "OPERATION ON SUCH MESSAGE")):
-                        self.logger.info(f"Forward fallback to copy send in {chat_title}: {fwd_str[:60]}")
-                    else:
-                        raise fwd_err
-
-            if not forwarded_ok:
-                # Copy send path (small-caps + ID = #seq, topic support & safe entity/media fallbacks)
-                try:
+            # Try sending message (with topic support & fallback)
+            try:
+                await self.client.send_message(
+                    entity=entity,
+                    message=ad_text,
+                    file=media_file,
+                    formatting_entities=message.entities if orig_text else None,
+                    reply_to=topic_id
+                )
+            except RPCError as send_err:
+                err_str = str(send_err).upper()
+                # 1. Topic closed or invalid reply_to fallback
+                if topic_id and ("TOPIC_CLOSED" in err_str or "REPLY_MESSAGE_ID_INVALID" in err_str or "TOPIC_DELETED" in err_str):
+                    self.logger.warning(f"Topic {topic_id} closed/invalid in {chat_title}, trying fallback to main chat...")
                     await self.client.send_message(
                         entity=entity,
                         message=ad_text,
                         file=media_file,
-                        formatting_entities=safe_entities,
-                        reply_to=topic_id
+                        formatting_entities=message.entities if orig_text else None
                     )
-                except RPCError as send_err:
-                    err_str = str(send_err).upper()
-                    # 0. Formatting entity mismatch fallback — retry as plain text/media instead of failing
-                    if safe_entities and ("ENTITY" in err_str or "UTF" in err_str):
-                        self.logger.warning(f"Entity offset mismatch in {chat_title}, retrying without formatting_entities...")
+                # 2. Expired media / file reference invalid retry
+                elif media_file and ("MESSAGE_ID_INVALID" in err_str or "FILE_REFERENCE_EXPIRED" in err_str or "OPERATION ON SUCH MESSAGE" in err_str):
+                    self.logger.info(f"Media reference expired, re-fetching Saved Message {message.id}...")
+                    fresh_msg = await self.client.get_messages("me", ids=message.id)
+                    fresh_file = None if (fresh_msg and fresh_msg.media and isinstance(fresh_msg.media, MessageMediaWebPage)) else getattr(fresh_msg, 'media', None)
+                    if fresh_msg and fresh_file:
                         await self.client.send_message(
                             entity=entity,
                             message=ad_text,
-                            file=media_file,
-                            formatting_entities=None,
+                            file=fresh_file,
+                            formatting_entities=fresh_msg.entities if orig_text else None,
                             reply_to=topic_id
                         )
-                    # 1. Topic closed or invalid reply_to fallback
-                    elif topic_id and ("TOPIC_CLOSED" in err_str or "REPLY_MESSAGE_ID_INVALID" in err_str or "TOPIC_DELETED" in err_str):
-                        self.logger.warning(f"Topic {topic_id} closed/invalid in {chat_title}, trying fallback to main chat...")
-                        await self.client.send_message(
-                            entity=entity,
-                            message=ad_text,
-                            file=media_file,
-                            formatting_entities=safe_entities
-                        )
-                    # 2. Expired media / file reference invalid retry
-                    elif media_file and ("MESSAGE_ID_INVALID" in err_str or "FILE_REFERENCE_EXPIRED" in err_str or "OPERATION ON SUCH MESSAGE" in err_str):
-                        self.logger.info(f"Media reference expired, re-fetching Saved Message {message.id}...")
-                        fresh_msg = await self.client.get_messages("me", ids=message.id)
-                        fresh_file = None if (fresh_msg and fresh_msg.media and isinstance(fresh_msg.media, MessageMediaWebPage)) else getattr(fresh_msg, 'media', None)
-                        if fresh_msg and fresh_file:
-                            await self.client.send_message(
-                                entity=entity,
-                                message=ad_text,
-                                file=fresh_file,
-                                formatting_entities=safe_entities,
-                                reply_to=topic_id
-                            )
-                        else:
-                            raise send_err
                     else:
                         raise send_err
+                else:
+                    raise send_err
 
-            mode_tag = "Forwarded" if forwarded_ok else "Sent"
-            log_action = f"{mode_tag} [ID = #{seq_num}]" + (f" (Topic {topic_id})" if topic_id else "")
+            log_action = f"Sent [ID = #{seq_num}]" + (f" (Topic {topic_id})" if topic_id else "")
             
             self.logger.info(f"{log_action} message {message.id} to {chat_title}")
             self.adaptive_group_gap.on_success()
@@ -2105,7 +1771,6 @@ class UserSender:
             ))
             
             # Clear failing status on success
-            self._last_send_outcome = "sent"
             asyncio.create_task(clear_group_fail(self.user_id, chat_id))
             return (True, False, 0)
             
@@ -2149,7 +1814,7 @@ class UserSender:
                 user_label = await self.get_user_label()
                 asyncio.create_task(send_central_log(build_error_log(
                     user_label, chat_title, "🚨 PEER FLOOD", f"Account restricted — {cooldown_hours}h cooldown"
-                ), dedupe_key=f"pf:{self.user_id}:{self.phone}", cooldown_seconds=1800))
+                )))
                 
                 # Auto-appeal to SpamBot to request limit removal
                 from shared.spambot_appeal import appeal_to_spambot
@@ -2171,28 +1836,26 @@ class UserSender:
                 self.running = False
                 return (False, False, 0)
                 
-            elif err_code in (
-                "FORBIDDEN",
-                "TOPIC_CLOSED",
-                "DISCUSSION_GROUP_REQUIRED",
-                "LINK_INVALID",
-                "PERMISSION_DENIED",
-                "ENTITY_NOT_FOUND",
-                "NOT_JOINED",
-                "PAID_MESSAGE_REQUIRED",
-            ):
-                self.logger.warning(f"🗑 Auto-removing group {chat_title}: {disp_msg} ({err_code})")
-                self._last_send_outcome = "group_removed"
+            elif err_code == "TOPIC_CLOSED":
+                self.logger.warning(f"⚠️ Topic closed in {chat_title} — marking failing")
+                asyncio.create_task(mark_group_failing(self.user_id, chat_id, "Topic Closed"))
+                asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
+                return (False, False, 0)
+
+            elif err_code == "DISCUSSION_GROUP_REQUIRED":
+                self.logger.warning(f"⚠️ Discussion group required for {chat_title} — marking failing")
+                asyncio.create_task(mark_group_failing(self.user_id, chat_id, "Must Join Discussion Group"))
+                asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
+                return (False, False, 0)
+
+            elif err_code in ["LINK_INVALID", "PERMISSION_DENIED", "ENTITY_NOT_FOUND"]:
+                self.logger.warning(f"❌ Removing group {chat_title}: {disp_msg} ({err_code})")
                 asyncio.create_task(remove_group(self.user_id, chat_id))
-                asyncio.create_task(self.log_send(chat_id, message.id, "removed", f"{err_code}: {disp_msg}"))
+                asyncio.create_task(self.log_send(chat_id, message.id, "removed", disp_msg))
                 return (False, False, 0)
 
             elif err_code in ["MESSAGE_DELETED", "EMPTY_MESSAGE"]:
-                self.logger.warning(f"🧹 Skipping broken/empty ad #{message.id} ({err_code})")
-                self._last_send_outcome = "skipped"
-                if not hasattr(self, "_bad_ad_ids"):
-                    self._bad_ad_ids = set()
-                self._bad_ad_ids.add(message.id)
+                self.logger.warning(f"⚠️ {disp_msg} — skipping {chat_title}")
                 asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
                 return (False, False, 0)
 
@@ -2212,14 +1875,12 @@ class UserSender:
                         self.adaptive_group_gap.on_success()
                         self.adaptive_msg_gap.on_success()
                         self.error_streak = 0
-                        self._last_send_outcome = "sent"
                         asyncio.create_task(self.log_send(chat_id=chat_id, saved_msg_id=message.id, status="success"))
                         asyncio.create_task(clear_group_fail(self.user_id, chat_id))
                         return (True, False, 0)
                     except Exception:
                         pass
                 self.logger.warning(f"⏳ Slow mode in {chat_title} — skipping without penalty")
-                self._last_send_outcome = "skipped"
                 asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
                 return (False, False, 0)
 

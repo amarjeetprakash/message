@@ -113,11 +113,11 @@ async def send_message_to_group(
             except Exception: pass
             
             if not entity:
-                logger.warning(f"🗑 Entity {group_id} not found after recovery attempts. Auto-removing.")
-                asyncio.create_task(remove_group(user_id, group_id))
+                logger.warning(f"🚨 Entity {group_id} not found after recovery attempts. Marking failing.")
+                asyncio.create_task(mark_group_failing(user_id, group_id, "Entity Not Found"))
                 await log_job_event(job_id, user_id, phone, group_id, message_id,
-                                    "removed", "Entity Not Found")
-                return ("removed", 0)
+                                    "failed", "Entity Not Found")
+                return ("failed", 0)
 
         except Exception as e:
             logger.warning(f"Unexpected entity resolve error for {group_id}: {e}")
@@ -182,7 +182,7 @@ async def send_message_to_group(
             logger.warning(f"Safeguard triggered: prevented system/status message {message_id} from being sent to group {group_id}")
             return ("failed", 0)
 
-        if not (saved_msg.text or "").strip() and not saved_msg.media:
+        if not saved_msg.text and not saved_msg.media:
             await log_job_event(job_id, user_id, phone, group_id, message_id,
                                 "skipped", "Empty message")
             return ("failed", 0)
@@ -254,19 +254,22 @@ async def send_message_to_group(
             await log_job_event(job_id, user_id, phone, group_id, message_id, "failed", disp_msg)
             return ("deactivated", 0)
             
-        elif err_code in (
-            "FORBIDDEN",
-            "TOPIC_CLOSED",
-            "DISCUSSION_GROUP_REQUIRED",
-            "LINK_INVALID",
-            "PERMISSION_DENIED",
-            "ENTITY_NOT_FOUND",
-            "NOT_JOINED",
-            "PAID_MESSAGE_REQUIRED",
-        ):
-            logger.warning(f"🗑 Auto-removing group {group_id}: {disp_msg} ({err_code})")
+        elif err_code == "TOPIC_CLOSED":
+            logger.warning(f"⚠️ Topic closed in group {group_id} — marking failing")
+            asyncio.create_task(mark_group_failing(user_id, group_id, "Topic Closed"))
+            await log_job_event(job_id, user_id, phone, group_id, message_id, "skipped", disp_msg)
+            return ("failed", 0)
+
+        elif err_code == "DISCUSSION_GROUP_REQUIRED":
+            logger.warning(f"⚠️ Discussion group required for group {group_id} — marking failing")
+            asyncio.create_task(mark_group_failing(user_id, group_id, "Must Join Discussion Group"))
+            await log_job_event(job_id, user_id, phone, group_id, message_id, "skipped", disp_msg)
+            return ("failed", 0)
+
+        elif err_code in ["LINK_INVALID", "PERMISSION_DENIED", "ENTITY_NOT_FOUND"]:
+            logger.warning(f"❌ Removing group {group_id} due to permanent permission/link error: {disp_msg} ({err_code})")
             asyncio.create_task(remove_group(user_id, group_id))
-            await log_job_event(job_id, user_id, phone, group_id, message_id, "removed", f"{err_code}: {disp_msg}")
+            await log_job_event(job_id, user_id, phone, group_id, message_id, "removed", disp_msg)
             return ("removed", 0)
 
         elif err_code in ["MESSAGE_DELETED", "EMPTY_MESSAGE", "SLOWMODE"]:

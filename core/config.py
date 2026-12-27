@@ -78,10 +78,10 @@ RETRY_BASE_DELAY_SECONDS: int = _safe_int(os.getenv("RETRY_BASE_DELAY_SECONDS", 
 
 # ── Scheduling Rules ───────────────────────────────────────────────────────
 
-GROUP_GAP_SECONDS: int = _safe_int(os.getenv("GROUP_GAP_SECONDS", "18"), 18)
-MESSAGE_GAP_SECONDS: int = _safe_int(os.getenv("MESSAGE_GAP_SECONDS", "60"), 60)
-MIN_INTERVAL_MINUTES: int = _safe_int(os.getenv("MIN_INTERVAL_MINUTES", "10"), 10)
-DEFAULT_INTERVAL_MINUTES: int = _safe_int(os.getenv("DEFAULT_INTERVAL_MINUTES", "12"), 12)
+GROUP_GAP_SECONDS: int = _safe_int(os.getenv("GROUP_GAP_SECONDS", "25"), 25)
+MESSAGE_GAP_SECONDS: int = _safe_int(os.getenv("MESSAGE_GAP_SECONDS", "120"), 120)
+MIN_INTERVAL_MINUTES: int = _safe_int(os.getenv("MIN_INTERVAL_MINUTES", "15"), 15)
+DEFAULT_INTERVAL_MINUTES: int = _safe_int(os.getenv("DEFAULT_INTERVAL_MINUTES", "15"), 15)
 MAX_GROUPS_PER_USER: int = _safe_int(os.getenv("MAX_GROUPS_PER_USER", "100"), 100)
 
 # ── Rate-limit protection ──────────────────────────────────────────────────
@@ -131,7 +131,7 @@ else:
 
 DEFAULT_AUTO_JOIN_GROUP: str = os.getenv("DEFAULT_AUTO_JOIN_GROUP", "https://t.me/SpinifySupport")
 DEFAULT_AUTO_JOIN_USERNAME: str = os.getenv("DEFAULT_AUTO_JOIN_USERNAME", "SpinifySupport")
-DEFAULT_AD_MESSAGE: str = os.getenv("DEFAULT_AD_MESSAGE", "")
+DEFAULT_AD_MESSAGE: str = os.getenv("DEFAULT_AD_MESSAGE", "🚀 Sᴘɪɴɪꜰʏ Aᴅꜱ — 100% Fʀᴇᴇ!\n\n🤖 Uɴʟɪᴍɪᴛᴇᴅ Bᴏᴛꜱ | Aᴜᴛᴏ Rᴇᴘʟʏ & Lᴇᴀᴠᴇ ⚡ Aᴜᴛᴏ Fᴏʀᴡᴀʀᴅɪɴɢ | Cᴜꜱᴛᴏᴍ Dᴇʟᴀʏꜱ\n\n🔥 Aᴜᴛᴏᴍᴀᴛᴇ Yᴏᴜʀ Tᴇʟᴇɢʀᴀᴍ Aᴅꜱ!\n\n📩 Gᴇᴛ Sᴛᴀʀᴛᴇᴅ — Cʜᴇᴄᴋ Mʏ Bɪᴏ!")
 
 
 

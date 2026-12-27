@@ -155,7 +155,7 @@ async def _execute_single_action(client, user_id: int, phone: str, action: dict,
                         if not is_system_or_command_message(m):
                             del_ids.append(m.id)
                     if del_ids:
-                        await client.delete_messages("me", del_ids, revoke=True)
+                        await client.delete_messages("me", del_ids)
 
                 if ad_text and use_small_caps:
                     from shared.utils import to_small_caps
@@ -173,8 +173,6 @@ async def _execute_single_action(client, user_id: int, phone: str, action: dict,
                         pass
 
             if sender is not None:
-                if hasattr(sender, "_bad_ad_ids"):
-                    sender._bad_ad_ids.clear()
                 sender.ads_updated = True
                 if hasattr(sender, "wake_up_event"):
                     sender.wake_up_event.set()
@@ -207,12 +205,8 @@ async def _execute_single_action(client, user_id: int, phone: str, action: dict,
                 if not is_system_or_command_message(m):
                     del_ids.append(m.id)
             if del_ids:
-                await client.delete_messages("me", del_ids, revoke=True)
+                await client.delete_messages("me", del_ids)
             if sender is not None:
-                if hasattr(sender, "_bad_ad_ids"):
-                    sender._bad_ad_ids.clear()
-                if hasattr(sender, "_active_ad_ids"):
-                    sender._active_ad_ids.clear()
                 sender.ads_updated = True
                 if hasattr(sender, "wake_up_event"):
                     sender.wake_up_event.set()

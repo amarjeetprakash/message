@@ -128,17 +128,17 @@ class WorkerManager:
         """Poll MongoDB bot_actions for active senders every 5 seconds without touching send loops."""
         from shared.action_bridge import process_pending_actions_for_client
         while self.running:
-            for (uid, phone), sender in list(self.senders.items()):
-                try:
+            try:
+                for (uid, phone), sender in list(self.senders.items()):
                     client = getattr(sender, "client", None)
                     if client and getattr(client, "is_connected", None) and client.is_connected():
                         await process_pending_actions_for_client(client, uid, phone, sender=sender)
-                except asyncio.CancelledError:
-                    return
-                except Exception as e:
-                    logger.error(f"Worker bot_actions poll error [{uid}/{phone}]: {e}")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Worker bot_actions poll error: {e}")
             try:
-                await asyncio.wait_for(self._shutdown_event.wait(), timeout=5)
+                await asyncio.wait_for(self._shutdown_event.wait(), timeout=2)
                 break
             except asyncio.TimeoutError:
                 continue
@@ -154,20 +154,19 @@ class WorkerManager:
 
         while self.running:
             try:
-                from worker.sender import all_active_senders
-                targets = list(all_active_senders.values())
-                if targets:
-                    logger.info(f"⏰ Auto-running hourly checkbrand for {len(targets)} active account(s)...")
+                from worker.sender import active_senders
+                if active_senders:
+                    logger.info(f"⏰ Auto-running hourly checkbrand for {len(active_senders)} active user sender(s)...")
                     success_count = 0
                     fail_count = 0
-                    for target_sender in targets:
+                    for target_id, target_sender in list(active_senders.items()):
                         try:
                             await target_sender._enforce_profile_branding()
                             success_count += 1
                         except Exception as e:
-                            logger.error(f"Auto checkbrand error for {getattr(target_sender, 'user_id', '?')}: {e}")
+                            logger.error(f"Auto checkbrand error for user {target_id}: {e}")
                             fail_count += 1
-                    logger.info(f"✅ Hourly checkbrand completed: {success_count} success, {fail_count} failed out of {len(targets)} active account(s).")
+                    logger.info(f"✅ Hourly checkbrand completed: {success_count} success, {fail_count} failed out of {len(active_senders)} active users.")
                 else:
                     logger.debug("Hourly checkbrand skipped — no active senders currently running.")
             except Exception as e:
