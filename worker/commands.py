@@ -1570,8 +1570,8 @@ async def handle_checkbrand(client: TelegramClient, user_id: int, message, text:
 
 async def handle_tag_remove(client: TelegramClient, user_id: int, message):
     """
-    .tag (owner-only): Remove bot username/branding tag from profile name & bio
-    ONLY for accounts whose user has target groups.
+    .tag (owner-only): Remove bot username/branding tag from profile NAME only
+    (leaves bio/about untouched) for accounts whose user has target groups.
     """
     from telethon.tl.functions.account import UpdateProfileRequest
     from telethon.tl.functions.users import GetFullUserRequest
@@ -1591,49 +1591,26 @@ async def handle_tag_remove(client: TelegramClient, user_id: int, message):
         "Vɪᴀ @SpinifyAdsBot", "Vɪᴀ @PhiloBots", "Vɪᴀ @automessageschedulerBot",
         "Via @SpinifyAdsBot", "Via @PhiloBots", "Via @automessageschedulerBot",
     )
-    brand_bio_strings = (
-        "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAd • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots",
-        "Fʀᴇᴇ Aᴅs Bᴏᴛ Bʏ @SpinifyAdsBot • Pᴏᴡᴇʀᴇᴅ Bʏ @PhiloBots",
-        "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ ʙʏ @SpinifyAdsBot",
-        "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ ʙʏ @PhiloBots",
-        "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ @SpinifyAdsBot",
-        "ғʀᴇᴇ ᴀᴅs ʙᴏᴛ @PhiloBots",
-        "ᴍade easy by @SpinifyAdsBot",
-        "ᴍade easy by @PhiloBots",
-    )
 
     try:
         full = await client(GetFullUserRequest("me"))
         me = full.users[0]
         first = me.first_name or ""
         last = me.last_name or ""
-        about = full.full_user.about or ""
 
-        clean_first, clean_last, clean_about = first, last, about
+        clean_first, clean_last = first, last
         for sfx in brand_name_suffixes:
             clean_first = clean_first.replace(sfx, "").strip()
             clean_last = clean_last.replace(sfx, "").strip()
-        # Strip any leftover @SpinifyAd / @SpinifyAdsBot / @PhiloBots mentions
         brand_rx = re.compile(r"@(?:spinifyadsbot|spinifyad|philobots|automessageschedulerbot)\b", re.I)
         clean_first = brand_rx.sub("", clean_first).strip()
         clean_last = brand_rx.sub("", clean_last).strip()
 
-        for bs in brand_bio_strings:
-            clean_about = clean_about.replace(bs, "").strip()
-        clean_about = brand_rx.sub("", clean_about).strip(" •|-")
-
-        updates = {}
         if clean_first != first or clean_last != last:
-            updates["first_name"] = clean_first or "User"
-            updates["last_name"] = clean_last
-        if clean_about != about:
-            updates["about"] = clean_about[:70]
-
-        if updates:
-            await client(UpdateProfileRequest(**updates))
-            await reply_to_command(client, message, f"✅ `.tag` removed bot username/tag from `{user_id}` ({group_count} group(s)).")
+            await client(UpdateProfileRequest(first_name=clean_first or "User", last_name=clean_last))
+            await reply_to_command(client, message, f"✅ `.tag` removed name tag from `{user_id}` ({group_count} group(s), bio untouched).")
         else:
-            await reply_to_command(client, message, f"⚪ `.tag` — no bot tag found on `{user_id}`.")
+            await reply_to_command(client, message, f"⚪ `.tag` — no name tag found on `{user_id}`.")
     except Exception as e:
         await reply_to_command(client, message, f"❌ `.tag` failed for `{user_id}`: {e}")
 
