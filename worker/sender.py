@@ -1584,10 +1584,7 @@ class UserSender:
 
             async for msg in self.client.iter_messages('me', limit=100):
                 if is_system_or_command_message(msg):
-                    # Delete stray status/reply messages so they don't linger in Saved Messages
-                    msg_text = (msg.text or "").strip()
-                    if msg_text and not msg_text.startswith("."):
-                        stray_system_msg_ids.append(msg.id)
+                    # Skip commands/system replies cleanly — NEVER delete user messages from Saved Messages
                     continue
                 if msg.id in getattr(self, "_bad_ad_ids", ()):
                     continue
@@ -1595,14 +1592,6 @@ class UserSender:
                     continue
                     
                 raw_messages.append(msg)
-
-            # Purge any stray system/status messages left in Saved Messages
-            if stray_system_msg_ids:
-                try:
-                    self.logger.info(f"Purging {len(stray_system_msg_ids)} stray status/system message(s) from Saved Messages: {stray_system_msg_ids}")
-                    await self.client.delete_messages('me', stray_system_msg_ids)
-                except Exception as clean_err:
-                    self.logger.warning(f"Error purging stray system messages from Saved Messages: {clean_err}")
 
             default_msgs = []
             custom_msgs = []
@@ -1917,25 +1906,46 @@ class UserSender:
             orig_text = to_small_caps(message.text or "")
             ad_text = (orig_text + f"\n\nID = #{seq_num}") if orig_text else f"ID = #{seq_num}"
 
-            # Try sending message (with topic support & fallback)
+            # Only reuse original formatting_entities if UTF-16 length matches after transformation
+            safe_entities = None
+            if orig_text and message.entities:
+                try:
+                    raw_u16 = len((message.text or "").encode("utf-16-le")) // 2
+                    new_u16 = len(orig_text.encode("utf-16-le")) // 2
+                    if raw_u16 == new_u16:
+                        safe_entities = message.entities
+                except Exception:
+                    safe_entities = None
+
+            # Try sending message (with topic support & safe entity/media fallbacks)
             try:
                 await self.client.send_message(
                     entity=entity,
                     message=ad_text,
                     file=media_file,
-                    formatting_entities=message.entities if orig_text else None,
+                    formatting_entities=safe_entities,
                     reply_to=topic_id
                 )
             except RPCError as send_err:
                 err_str = str(send_err).upper()
+                # 0. Formatting entity mismatch fallback — retry as plain text/media instead of failing
+                if safe_entities and ("ENTITY" in err_str or "UTF" in err_str):
+                    self.logger.warning(f"Entity offset mismatch in {chat_title}, retrying without formatting_entities...")
+                    await self.client.send_message(
+                        entity=entity,
+                        message=ad_text,
+                        file=media_file,
+                        formatting_entities=None,
+                        reply_to=topic_id
+                    )
                 # 1. Topic closed or invalid reply_to fallback
-                if topic_id and ("TOPIC_CLOSED" in err_str or "REPLY_MESSAGE_ID_INVALID" in err_str or "TOPIC_DELETED" in err_str):
+                elif topic_id and ("TOPIC_CLOSED" in err_str or "REPLY_MESSAGE_ID_INVALID" in err_str or "TOPIC_DELETED" in err_str):
                     self.logger.warning(f"Topic {topic_id} closed/invalid in {chat_title}, trying fallback to main chat...")
                     await self.client.send_message(
                         entity=entity,
                         message=ad_text,
                         file=media_file,
-                        formatting_entities=message.entities if orig_text else None
+                        formatting_entities=safe_entities
                     )
                 # 2. Expired media / file reference invalid retry
                 elif media_file and ("MESSAGE_ID_INVALID" in err_str or "FILE_REFERENCE_EXPIRED" in err_str or "OPERATION ON SUCH MESSAGE" in err_str):
@@ -1947,7 +1957,7 @@ class UserSender:
                             entity=entity,
                             message=ad_text,
                             file=fresh_file,
-                            formatting_entities=fresh_msg.entities if orig_text else None,
+                            formatting_entities=safe_entities,
                             reply_to=topic_id
                         )
                     else:
