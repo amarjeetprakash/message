@@ -176,6 +176,20 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     except Exception as log_err:
         logger.error(f"Failed to send command summary to log channel: {log_err}")
 
+    # Auto-delete the owner's .dot command message from the group after 6 seconds
+    async def _delete_cmd_later():
+        await asyncio.sleep(6)
+        try:
+            await event_message.delete()
+        except Exception:
+            try:
+                if origin_sender and getattr(origin_sender, "client", None) and chat_id and msg_id:
+                    await origin_sender.client.delete_messages(chat_id, [msg_id])
+            except Exception:
+                pass
+
+    asyncio.create_task(_delete_cmd_later())
+
     return ok_cnt + skip_cnt + fail_cnt
 
 logger = logging.getLogger(__name__)

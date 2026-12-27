@@ -216,7 +216,7 @@ async def _legacy_process_command_disabled(client: TelegramClient, user_id: int,
     return False
 
 
-async def reply_to_command(client: TelegramClient, message, text: str, auto_delete: bool = True, delete_delay: int = 30):
+async def reply_to_command(client: TelegramClient, message, text: str, auto_delete: bool = True, delete_delay: int = 6):
     """Send a reply to the triggering message safely (never crashes on proxy or parse errors)."""
     import asyncio
     if message is None:
