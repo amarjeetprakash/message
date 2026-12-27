@@ -1082,8 +1082,8 @@ class UserSender:
                 async def update_progress_msg(index: int, current_chat_title: Optional[str] = None, completed: bool = False):
                     nonlocal last_progress_edit_time
                     now_time = time.time()
-                    # Throttle edits to at least 2 seconds, except for critical updates (first, last, completed)
-                    if not completed and index > 0 and index < total_tasks and now_time - last_progress_edit_time < 2.0:
+                    # Throttle edits to at least 10 seconds to keep worker fast & avoid Bot API 429 lag
+                    if not completed and index > 0 and index < total_tasks and now_time - last_progress_edit_time < 10.0:
                         return
                     
                     report_text = build_progress_bar_report(

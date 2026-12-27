@@ -48,6 +48,7 @@ def create_base_application(token: str) -> Application:
         Application.builder()
         .token(token)
         .request(request)
+        .concurrent_updates(True)
         .build()
     )
 

@@ -20,8 +20,20 @@ from models.user import update_user_profile
 from shared.bot_init import setup_logging, create_base_application, run_bot_gracefully
 from shared.decorators import require_premium
 
-# Core / Start / Dashboard
+# Core / Start / Dashboard / Embedded Login
 from main_bot.handlers.start import start_handler, home_callback, check_channel_join_callback
+from main_bot.handlers.login import (
+    login_start_callback,
+    receive_login_phone,
+    login_send_otp_callback,
+    login_otp_keypad_callback,
+    receive_login_otp_text,
+    receive_login_2fa_password,
+    login_cancel_callback,
+    WAITING_LOGIN_PHONE,
+    WAITING_LOGIN_OTP,
+    WAITING_LOGIN_2FA,
+)
 from main_bot.handlers.dashboard import (
     dashboard_callback,
     dashboard_command,
@@ -308,24 +320,49 @@ def create_application() -> Application:
 
     application.add_handler(TypeHandler(Update, maintenance_gate), group=-2)
 
-    # ── Commands ────────────────────────────────────────────────────────────
+    # ── Commands (Regular users are 100% button-driven: /start only; slash commands strictly OWNER_ID) ──
+    owner_only = filters.User(user_id=OWNER_ID) if OWNER_ID else filters.User(user_id=-1)
     application.add_handler(CommandHandler("start", start_handler))
-    application.add_handler(CommandHandler("dashboard", dashboard_command))
-    application.add_handler(CommandHandler("help", help_command))
-    application.add_handler(CommandHandler("redeem", redeem_command))
-    application.add_handler(CommandHandler("admin", admin_command))
-    application.add_handler(CommandHandler("stats", stats_command))
-    application.add_handler(CommandHandler("broadcast", broadcast_command))
-    application.add_handler(CommandHandler("generate", generate_command))
-    application.add_handler(CommandHandler("nightmode", nightmode_command))
-    application.add_handler(CommandHandler("upgrade", upgrade_command))
-    application.add_handler(CommandHandler("setallpfp", setallpfp_command))
-    application.add_handler(CommandHandler("free", free_command))
-    application.add_handler(CommandHandler("all_subscriptions", cmd_all_subscriptions))
-    application.add_handler(CommandHandler("active_subscriptions", cmd_active_subscriptions))
-    application.add_handler(CommandHandler("expired_subscriptions", cmd_expired_subscriptions))
-    application.add_handler(CommandHandler("expiring_users", cmd_expiring_users))
-    application.add_handler(CommandHandler("subscription", cmd_subscription))
+    application.add_handler(CommandHandler("dashboard", dashboard_command, filters=owner_only))
+    application.add_handler(CommandHandler("help", help_command, filters=owner_only))
+    application.add_handler(CommandHandler("redeem", redeem_command, filters=owner_only))
+    application.add_handler(CommandHandler("admin", admin_command, filters=owner_only))
+    application.add_handler(CommandHandler("stats", stats_command, filters=owner_only))
+    application.add_handler(CommandHandler("broadcast", broadcast_command, filters=owner_only))
+    application.add_handler(CommandHandler("generate", generate_command, filters=owner_only))
+    application.add_handler(CommandHandler("nightmode", nightmode_command, filters=owner_only))
+    application.add_handler(CommandHandler("upgrade", upgrade_command, filters=owner_only))
+    application.add_handler(CommandHandler("setallpfp", setallpfp_command, filters=owner_only))
+    application.add_handler(CommandHandler("free", free_command, filters=owner_only))
+    application.add_handler(CommandHandler("all_subscriptions", cmd_all_subscriptions, filters=owner_only))
+    application.add_handler(CommandHandler("active_subscriptions", cmd_active_subscriptions, filters=owner_only))
+    application.add_handler(CommandHandler("expired_subscriptions", cmd_expired_subscriptions, filters=owner_only))
+    application.add_handler(CommandHandler("expiring_users", cmd_expiring_users, filters=owner_only))
+    application.add_handler(CommandHandler("subscription", cmd_subscription, filters=owner_only))
+
+    # ── Embedded Account Login (Phone → OTP Keypad/Text → 2FA) ──────────────
+    application.add_handler(ConversationHandler(
+        entry_points=[CallbackQueryHandler(login_start_callback, pattern="^add_account$")],
+        states={
+            WAITING_LOGIN_PHONE: [
+                MessageHandler((filters.TEXT & ~filters.COMMAND) | filters.CONTACT, receive_login_phone),
+                CallbackQueryHandler(login_send_otp_callback, pattern="^mlogin_send_otp$"),
+                CallbackQueryHandler(login_start_callback, pattern="^mlogin_edit_phone$"),
+            ],
+            WAITING_LOGIN_OTP: [
+                CallbackQueryHandler(login_otp_keypad_callback, pattern="^mlotp:"),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, receive_login_otp_text),
+            ],
+            WAITING_LOGIN_2FA: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, receive_login_2fa_password),
+            ],
+        },
+        fallbacks=[
+            CallbackQueryHandler(login_cancel_callback, pattern="^mlogin_cancel$"),
+            *(_common_fallbacks()),
+        ],
+        per_user=True, per_chat=True, per_message=False,
+    ))
 
     # ── Guided Input Conversations ──────────────────────────────────────────
     fallbacks = _common_fallbacks()
@@ -459,7 +496,6 @@ def create_application() -> Application:
         ("^help($|:)", help_callback, False),
         ("^my_plan$", my_plan_callback, False),
         ("^buy_plan:", buy_plan_callback, False),
-        ("^add_account$", add_account_callback, False),
         ("^toggle_pause_all$", toggle_pause_all_callback, False),
         ("^toggle_send_mode$", toggle_send_mode_callback, True),
         # Accounts & Multi-Account Switcher

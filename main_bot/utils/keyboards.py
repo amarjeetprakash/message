@@ -136,9 +136,8 @@ def get_action_status_keyboard(action_id: str, back_cb: str = "activity_menu") -
 # ══════════════════════════════════════════════════════════════════════════════
 
 def get_add_account_keyboard() -> InlineKeyboardMarkup:
-    login_clean = (LOGIN_BOT_USERNAME or "spinifyLoginbot").lstrip("@")
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 Open Login Bot", url=f"https://t.me/{login_clean}")],
+        [InlineKeyboardButton("➕ Connect Account Now", callback_data="add_account")],
         [
             InlineKeyboardButton("📱 My Accounts", callback_data="accounts_list"),
             InlineKeyboardButton("🏠 Home", callback_data="home"),

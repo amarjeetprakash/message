@@ -88,6 +88,23 @@ class UserLogAdapter(logging.LoggerAdapter):
 #  CENTRAL LOG CHANNEL — Styled Helpers
 # ═══════════════════════════════════════════════════════
 
+_log_bot_cache: dict = {}
+
+
+async def _get_log_bot(token: str):
+    """Reuse one initialized Bot/HTTPX client per event loop for fast, low-latency logging."""
+    import asyncio
+    from shared.bot_init import create_base_bot
+    loop = asyncio.get_running_loop()
+    key = (id(loop), token)
+    bot = _log_bot_cache.get(key)
+    if bot is None:
+        bot = create_base_bot(token=token)
+        await bot.initialize()
+        _log_bot_cache[key] = bot
+    return bot
+
+
 async def send_central_log(text: str):
     """Send an update log to the central LOG_CHANNEL_ID using MAIN_BOT_TOKEN."""
     from config import LOG_CHANNEL_ID
@@ -99,14 +116,13 @@ async def send_central_log(text: str):
         if not MAIN_BOT_TOKEN:
             logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send to log channel")
             return
-        from shared.bot_init import create_base_bot
-        
+
         # Truncate messages over 4096 chars (Telegram limit)
         if len(text) > 4096:
             text = text[:4090] + "\n..."
-            
-        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-            await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
+
+        bot = await _get_log_bot(MAIN_BOT_TOKEN)
+        await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
     except Exception as e:
         _logger = logging.getLogger(__name__)
         error_str = str(e)
@@ -116,21 +132,21 @@ async def send_central_log(text: str):
         if "parse" in error_str.lower() or "can't" in error_str.lower():
             try:
                 from config import MAIN_BOT_TOKEN
-                from shared.bot_init import create_base_bot
-                async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-                    await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text)
+                bot = await _get_log_bot(MAIN_BOT_TOKEN)
+                await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text)
                 _logger.info("Retried without HTML parse_mode — success")
             except Exception as retry_e:
                 _logger.error(f"Retry without parse_mode also failed: {retry_e}")
+
+
 async def send_direct_user_message(user_id: int, text: str):
     """Send a private message to a user directly from the Main Bot using MAIN_BOT_TOKEN."""
     from config import MAIN_BOT_TOKEN
     if not MAIN_BOT_TOKEN:
         logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send direct message")
         return
-    from shared.bot_init import create_base_bot
-    async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-        await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
+    bot = await _get_log_bot(MAIN_BOT_TOKEN)
+    await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
 
 
 
@@ -309,12 +325,11 @@ async def send_central_log_return_id(text: str) -> Optional[int]:
         if not MAIN_BOT_TOKEN:
             logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send to log channel")
             return None
-        from shared.bot_init import create_base_bot
         if len(text) > 4096:
             text = text[:4090] + "\n..."
-        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-            msg = await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
-            return msg.message_id
+        bot = await _get_log_bot(MAIN_BOT_TOKEN)
+        msg = await bot.send_message(chat_id=LOG_CHANNEL_ID, text=text, parse_mode="HTML")
+        return msg.message_id
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to send log with ID: {e}")
         return None
@@ -331,12 +346,11 @@ async def edit_central_log(message_id: int, text: str) -> bool:
         if not MAIN_BOT_TOKEN:
             logging.getLogger(__name__).warning("MAIN_BOT_TOKEN is empty — cannot send to log channel")
             return False
-        from shared.bot_init import create_base_bot
         if len(text) > 4096:
             text = text[:4090] + "\n..."
-        async with create_base_bot(token=MAIN_BOT_TOKEN) as bot:
-            await bot.edit_message_text(chat_id=LOG_CHANNEL_ID, message_id=message_id, text=text, parse_mode="HTML")
-            return True
+        bot = await _get_log_bot(MAIN_BOT_TOKEN)
+        await bot.edit_message_text(chat_id=LOG_CHANNEL_ID, message_id=message_id, text=text, parse_mode="HTML")
+        return True
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to edit central log {message_id}: {e}")
         return False
