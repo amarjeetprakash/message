@@ -4,10 +4,11 @@ Loads all settings from environment variables.
 """
 
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 
-# Load environment variables
-load_dotenv()
+# Always load .env relative to repo root (not current working directory)
+load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
 
 # ============== Bot Tokens ==============
 MAIN_BOT_TOKEN = os.getenv("MAIN_BOT_TOKEN", "")
@@ -53,7 +54,13 @@ def validate_config():
     # Check for missing or placeholder MongoDB URI
     if not MONGODB_URI or "username:password" in MONGODB_URI:
         missing.append("MONGODB_URI")
-        
+
+    # Check global Telegram MTProto credentials required by Login Bot & Worker
+    if not API_ID or API_ID <= 0:
+        missing.append("API_ID")
+    if not API_HASH or "your_" in API_HASH.lower():
+        missing.append("API_HASH")
+
     if missing:
         import sys
         print("\n" + "!"*50)

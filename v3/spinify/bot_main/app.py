@@ -10,6 +10,7 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, ErrorEvent
 
+from spinify.bot_login.routers import router as login_router
 from spinify.bot_main.middlewares import MaintenanceAndThrottleMiddleware, ProfileCaptureMiddleware
 from spinify.bot_main.routers import accounts, activity, admin, ads, billing, groups, settings, start, support
 from spinify.core.config import get_settings
@@ -62,6 +63,7 @@ def create_main_bot() -> tuple[Bot, Dispatcher]:
 
     for r in (
         start.router,
+        login_router,
         accounts.router,
         groups.router,
         ads.router,

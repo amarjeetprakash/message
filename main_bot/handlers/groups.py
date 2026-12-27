@@ -373,8 +373,29 @@ async def clean_groups_live_callback(update: Update, context: ContextTypes.DEFAU
 
 async def group_add_init_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    sessions = await get_all_user_sessions(update.effective_user.id)
-    phone = get_active_phone(context, sessions)
+    user_id = update.effective_user.id
+    sessions = await get_all_user_sessions(user_id)
+    data = query.data or ""
+    back_cb = "groups_menu"
+
+    if data.startswith("grp_add_acc:"):
+        try:
+            idx = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            await safe_answer(query, "⚠️ Invalid account.", show_alert=True)
+            return ConversationHandler.END
+        if not (0 <= idx < len(sessions)) or not sessions[idx].get("connected"):
+            await safe_answer(query, "⚠️ This account is not connected. Connect it via Login Bot first.", show_alert=True)
+            return ConversationHandler.END
+        phone = sessions[idx]["phone"]
+        back_cb = f"manage_acc_i:{idx}"
+        context.user_data["add_group_target_phone"] = phone
+        context.user_data["add_group_back_cb"] = back_cb
+    else:
+        phone = get_active_phone(context, sessions)
+        context.user_data.pop("add_group_target_phone", None)
+        context.user_data.pop("add_group_back_cb", None)
+
     if not phone:
         await safe_answer(query, "⚠️ Connect an account first.", show_alert=True)
         return ConversationHandler.END
@@ -387,26 +408,43 @@ async def group_add_init_callback(update: Update, context: ContextTypes.DEFAULT_
         "`https://t.me/examplegroup`\n"
         "`@examplegroup`"
     )
-    await render_screen(update, text, reply_markup=get_cancel_keyboard("groups_menu"))
+    await render_screen(update, text, reply_markup=get_cancel_keyboard(back_cb))
     return WAITING_GROUP_URL
 
 
 async def receive_group_url(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     raw = (update.message.text or "").strip() if update.message else ""
+    back_cb = context.user_data.get("add_group_back_cb") or "groups_menu"
     if not raw or raw.startswith("/"):
-        await update.message.reply_text("❌ Please send a valid group URL or `@username`.", parse_mode="Markdown", reply_markup=get_cancel_keyboard("groups_menu"))
+        await update.message.reply_text("❌ Please send a valid group URL or `@username`.", parse_mode="Markdown", reply_markup=get_cancel_keyboard(back_cb))
         return WAITING_GROUP_URL
 
     sessions = await get_all_user_sessions(user_id)
-    phone = get_active_phone(context, sessions)
+    target_phone = context.user_data.pop("add_group_target_phone", None)
+    context.user_data.pop("add_group_back_cb", None)
+
+    if target_phone:
+        # Strict server-side check: only allow if this specific account is still connected
+        matched = next((s for s in sessions if s.get("phone") == target_phone and s.get("connected")), None)
+        if not matched:
+            await update.message.reply_text(
+                f"⚠️ Account `{escape_markdown(target_phone)}` is no longer connected. Reconnect it via Login Bot first.",
+                parse_mode="Markdown",
+                reply_markup=get_back_home_keyboard("accounts_list"),
+            )
+            return ConversationHandler.END
+        phone = target_phone
+    else:
+        phone = get_active_phone(context, sessions)
+
     if not phone:
-        await update.message.reply_text("⚠️ No connected account found.", reply_markup=get_back_home_keyboard("groups_menu"))
+        await update.message.reply_text("⚠️ No connected account found.", reply_markup=get_back_home_keyboard(back_cb))
         return ConversationHandler.END
 
     act = await enqueue_bot_action(user_id, "addgroup", phone=phone, payload={"target": raw})
     await wait_and_render_action(
-        update, act["action_id"], user_id, title="Add Target Group", back_cb="groups_menu", phone=phone, reply_mode=True
+        update, act["action_id"], user_id, title="Add Target Group", back_cb=back_cb, phone=phone, reply_mode=True
     )
     return ConversationHandler.END
 

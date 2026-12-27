@@ -66,7 +66,9 @@ def test_select_ad_round_robin():
     assert (m1, m2, m3, i3) == ("A", "B", "C", 0)
 
 
-def test_cycle_interval_respects_plan_tier():
+def test_cycle_interval_respects_plan_tier_and_night_slowdown():
     assert compute_cycle_interval_seconds({"interval_min": 15}, is_premium=False) == 20 * 60
     assert compute_cycle_interval_seconds({"interval_min": 30}, is_premium=True) == 30 * 60
     assert compute_cycle_interval_seconds({"interval_min": 2}, is_premium=True) >= 15 * 60
+    # Night mode slows down interval (2.5x) instead of pausing completely
+    assert compute_cycle_interval_seconds({"interval_min": 20}, is_premium=True, night_mode=True) == 50 * 60

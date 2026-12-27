@@ -336,7 +336,7 @@ def create_application() -> Application:
         fallbacks=fallbacks, per_user=True, per_chat=True, per_message=False,
     ))
     application.add_handler(ConversationHandler(
-        entry_points=[CallbackQueryHandler(group_add_init_callback, pattern="^grp_add_init$")],
+        entry_points=[CallbackQueryHandler(group_add_init_callback, pattern="^(grp_add_init|grp_add_acc:\\d+)$")],
         states={WAITING_GROUP_URL: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_group_url)]},
         fallbacks=fallbacks, per_user=True, per_chat=True, per_message=False,
     ))

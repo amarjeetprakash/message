@@ -129,10 +129,11 @@ async def select_account_callback(update: Update, context: ContextTypes.DEFAULT_
 
 # ── ACCOUNT LIST & DETAIL ───────────────────────────────────────────────────
 
-async def accounts_list_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def accounts_list_callback(update: Update, context: ContextTypes.DEFAULT_TYPE, answer_query: bool = True):
     """Show all connected accounts."""
     query = update.callback_query
-    await safe_answer(query)
+    if answer_query:
+        await safe_answer(query)
 
     user_id = update.effective_user.id
     sessions = await get_all_user_sessions(user_id)
@@ -167,7 +168,7 @@ async def manage_account_index_callback(update: Update, context: ContextTypes.DE
     session, _ = await _resolve_session_by_idx(user_id, idx)
     if not session:
         await safe_answer(query, "❌ Account no longer connected.", show_alert=True)
-        await accounts_list_callback(update, context)
+        await accounts_list_callback(update, context, answer_query=False)
         return
 
     await safe_answer(query)
@@ -185,7 +186,7 @@ async def manage_account_callback(update: Update, context: ContextTypes.DEFAULT_
     idx = next((i for i, s in enumerate(sessions) if s.get("phone") == phone), -1)
     if idx < 0:
         await safe_answer(query, "❌ Account not found.", show_alert=True)
-        await accounts_list_callback(update, context)
+        await accounts_list_callback(update, context, answer_query=False)
         return
 
     await safe_answer(query)
@@ -230,11 +231,15 @@ async def _render_account_detail(update: Update, user_id: int, session: dict, id
         f"• Last Active: {last_active}"
     )
     kb = get_manage_account_keyboard(idx, has_active_groups=(active_groups > 0), is_paid=is_paid)
+    rows = list(kb.inline_keyboard)
+    # Only allow adding groups specifically to this account when it is connected
+    if connected:
+        rows.insert(0, [InlineKeyboardButton("➕ Add Group to This Account", callback_data=f"grp_add_acc:{idx}")])
     # Add Custom PFP upload button for paid users directly inside the bot
     if is_paid:
-        rows = list(kb.inline_keyboard)
-        rows.insert(2, [InlineKeyboardButton("🖼 Upload Custom PFP", callback_data=f"acc_pfp_up:{idx}")])
-        kb = InlineKeyboardMarkup(rows)
+        insert_pos = 3 if connected else 2
+        rows.insert(insert_pos, [InlineKeyboardButton("🖼 Upload Custom PFP", callback_data=f"acc_pfp_up:{idx}")])
+    kb = InlineKeyboardMarkup(rows)
 
     await render_screen(update, text, reply_markup=kb)
 
@@ -445,7 +450,7 @@ async def confirm_disconnect_index_callback(update: Update, context: ContextType
     session, _ = await _resolve_session_by_idx(user_id, idx)
     if not session:
         await safe_answer(query, "Account already disconnected.", show_alert=True)
-        await accounts_list_callback(update, context)
+        await accounts_list_callback(update, context, answer_query=False)
         return
 
     phone = session["phone"]

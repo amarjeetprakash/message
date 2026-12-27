@@ -11,7 +11,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from spinify.bot_main import keyboards as kb
 from spinify.bot_main.states import GroupStates
 from spinify.bot_main.ui import render_card
-from spinify.core.security import escape_html
+from spinify.core.security import escape_html, mask_phone
 from spinify.db.repositories import actions as actions_repo
 from spinify.db.repositories import config as config_repo
 from spinify.db.repositories import groups as groups_repo
@@ -148,16 +148,33 @@ async def cb_add(call: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(GroupStates.add_single, F.text)
 async def msg_add_single(message: Message, state: FSMContext) -> None:
+    uid = message.from_user.id
     link = (message.text or "").strip()
-    phone = await _active_phone(message.from_user.id)
+    data = await state.get_data()
+    specific_phone = data.get("target_group_phone")
+    await state.clear()
+
+    if specific_phone:
+        sess = await sessions_repo.get_session(uid, specific_phone)
+        if not sess or not sess.get("connected"):
+            await message.answer(
+                "⚠️ That account is no longer connected. Reconnect it via the Login Bot first.",
+                reply_markup=kb.home_kb(),
+            )
+            return
+        phone = specific_phone
+    else:
+        phone = await _active_phone(uid)
+
     if not phone:
-        await state.clear()
         await message.answer("⚠️ Connect an account first via the Login Bot.", reply_markup=kb.home_kb())
         return
-    await actions_repo.enqueue(message.from_user.id, "addgroup", phone=phone, payload={"link": link})
-    await state.clear()
+
+    cfg = await config_repo.get_user_config(uid)
+    await actions_repo.enqueue(uid, "addgroup", phone=phone, payload={"link": link})
     await message.answer(
-        f"✅ Queued group join & add for <code>{escape_html(link)}</code>.\nIt will appear shortly in My Groups.",
+        f"✅ Queued group join & add for <code>{escape_html(link)}</code>\n"
+        f"Account: <code>{escape_html(mask_phone(phone, bool(cfg.get('mask_phone', True))))}</code>",
         reply_markup=kb.groups_menu_kb(),
     )
 

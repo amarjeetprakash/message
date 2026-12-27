@@ -136,15 +136,16 @@ class Settings(BaseModel):
     send_jitter_min: float = 0.8
     send_jitter_max: float = 1.25
 
-    # Night mode
+    # Night mode (slow pacing instead of full pause)
     night_mode_start_hour: int = 0
     night_mode_end_hour: int = 6
+    night_mode_speed_multiplier: float = 2.5
     timezone: str = "Asia/Kolkata"
 
     # Worker settings
     worker_sync_interval: int = 45
     worker_max_concurrent_connects: int = 25
-    worker_action_poll_interval: float = 3.0
+    worker_action_poll_interval: float = 1.0
     worker_auth_fail_max: int = 3
     worker_auth_cooldown_hours: int = 6
 
@@ -247,7 +248,7 @@ def _load_settings_from_env() -> Settings:
         timezone=os.getenv("TIMEZONE", "Asia/Kolkata").strip() or "Asia/Kolkata",
         worker_sync_interval=max(10, _int_env("WORKER_SYNC_INTERVAL", 45)),
         worker_max_concurrent_connects=max(1, _int_env("WORKER_MAX_CONCURRENT_CONNECTS", 25)),
-        worker_action_poll_interval=max(1.0, _float_env("WORKER_ACTION_POLL_INTERVAL", 3.0)),
+        worker_action_poll_interval=max(0.5, _float_env("WORKER_ACTION_POLL_INTERVAL", 1.0)),
         worker_auth_fail_max=max(1, _int_env("WORKER_AUTH_FAIL_MAX", 3)),
         worker_auth_cooldown_hours=max(1, _int_env("WORKER_AUTH_COOLDOWN_HOURS", 6)),
         telegram_proxy_url=os.getenv("TELEGRAM_PROXY_URL", "").strip(),

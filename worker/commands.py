@@ -34,12 +34,23 @@ from worker.utils import is_night_mode
 logger = logging.getLogger(__name__)
 
 
-async def process_command(client: TelegramClient, user_id: int, message, sender=None) -> bool:
+async def process_command(
+    client: TelegramClient,
+    user_id: int,
+    message,
+    sender=None,
+    actor_id: Optional[int] = None,
+) -> bool:
     """
-    Dot commands have been fully removed — all operations are now button-driven
-    via Main Bot and shared/action_bridge.py. Always returns False.
+    Process a dot command strictly for OWNER_ID.
+    Regular users remain 100% button-driven via Main Bot and cannot invoke dot commands.
     """
-    return False
+    from config import OWNER_ID
+
+    effective_actor = actor_id if actor_id is not None else user_id
+    if not OWNER_ID or int(effective_actor or 0) != int(OWNER_ID):
+        return False
+    return await _legacy_process_command_disabled(client, user_id, message, sender=sender)
 
 
 async def _legacy_process_command_disabled(client: TelegramClient, user_id: int, message, sender=None) -> bool:

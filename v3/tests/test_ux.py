@@ -7,35 +7,35 @@ from spinify.bot_main.ux import compute_campaign_state, format_setup_checklist, 
 
 
 def test_campaign_state_progression():
-    # Step 1: No account
+    # Step 1: No account -> stays in SAME bot via login:add callback
     cs0 = compute_campaign_state([], [], saved_ads_count=0, drafts_count=0)
     assert cs0.stage == "connect" and cs0.setup_done_count == 0
-    cta0 = primary_cta_spec(cs0, "spinifyLoginbot")
-    assert "Connect" in cta0["text"] and "url" in cta0
+    cta0 = primary_cta_spec(cs0)
+    assert "Connect" in cta0["text"] and cta0["callback_data"] == "login:add"
     assert "0/3" in format_setup_checklist(cs0)
 
     # Step 2: Account connected, no groups
     sess = [{"phone": "+911", "connected": True, "paused": False}]
     cs1 = compute_campaign_state(sess, [], saved_ads_count=0, drafts_count=0)
     assert cs1.stage == "groups" and cs1.setup_done_count == 1
-    assert primary_cta_spec(cs1, "spinifyLoginbot")["callback_data"] == "grp:add"
+    assert primary_cta_spec(cs1)["callback_data"] == "grp:add"
 
     # Step 3: Groups added, no ads
     grps = [{"chat_id": -1001, "enabled": True}]
     cs2 = compute_campaign_state(sess, grps, saved_ads_count=0, drafts_count=0)
     assert cs2.stage == "ads" and cs2.setup_done_count == 2
-    assert primary_cta_spec(cs2, "spinifyLoginbot")["callback_data"] == "ad:create"
+    assert primary_cta_spec(cs2)["callback_data"] == "ad:create"
 
     # Step 4: Setup done, paused
     paused_sess = [{"phone": "+911", "connected": True, "paused": True}]
     cs3 = compute_campaign_state(paused_sess, grps, saved_ads_count=1)
     assert cs3.stage == "paused" and cs3.is_setup_complete
-    assert primary_cta_spec(cs3, "spinifyLoginbot", origin="dash")["callback_data"] == "nav:campaign_toggle:start:dash"
+    assert primary_cta_spec(cs3, origin="dash")["callback_data"] == "nav:campaign_toggle:start:dash"
 
     # Step 5: Running
     cs4 = compute_campaign_state(sess, grps, saved_ads_count=2)
     assert cs4.stage == "running" and cs4.is_setup_complete
-    assert primary_cta_spec(cs4, "spinifyLoginbot")["callback_data"] == "nav:campaign_toggle:pause:home"
+    assert primary_cta_spec(cs4)["callback_data"] == "nav:campaign_toggle:pause:home"
 
 
 def test_keyboards_include_contextual_cta_and_switcher():

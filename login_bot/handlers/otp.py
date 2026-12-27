@@ -70,11 +70,33 @@ async def send_otp_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         await update.effective_message.reply_text("📤 Sending OTP...")
     
-    api_id = context.user_data.get("api_id") or API_ID
-    api_hash = context.user_data.get("api_hash") or API_HASH
-
     try:
-        # Create Telethon client with PER-USER API credentials
+        api_id = int(context.user_data.get("api_id") or API_ID or 0)
+    except (ValueError, TypeError):
+        api_id = 0
+    api_hash = str(context.user_data.get("api_hash") or API_HASH or "").strip()
+
+    if api_id <= 0 or not api_hash:
+        logger.error(f"Missing Telegram API credentials during OTP send (api_id_ok={api_id > 0}, api_hash_ok={bool(api_hash)})")
+        await _send_or_edit(
+            update,
+            "❌ *Error Sending OTP*\n\nServer is missing `API_ID` or `API_HASH` in `.env`. Please contact the admin to configure them and restart the Login Bot.",
+            parse_mode="Markdown",
+            reply_markup=get_resend_otp_keyboard(),
+        )
+        return
+
+    # Disconnect any previous pending client for this user before creating a new one
+    old_data = _login_clients.pop(user_id, None)
+    if old_data and old_data.get("client"):
+        try:
+            await old_data["client"].disconnect()
+        except Exception:
+            pass
+
+    client = None
+    try:
+        # Create Telethon client with resolved API credentials
         client = TelegramClient(
             StringSession(),
             api_id,
@@ -97,6 +119,7 @@ async def send_otp_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "phone": phone,
             "phone_code_hash": result.phone_code_hash,
         }
+        client = None  # ownership moved to _login_clients
         
         # Initialize OTP buffer
         context.user_data["otp_buffer"] = ""
@@ -133,6 +156,12 @@ Tap digits below or **type/paste code in chat** 👇
             parse_mode="Markdown",
             reply_markup=get_resend_otp_keyboard(),
         )
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
 
 async def resend_otp_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):

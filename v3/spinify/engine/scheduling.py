@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytz
@@ -45,21 +45,6 @@ def is_night_mode(global_settings: Optional[Dict[str, Any]] = None, now_utc: Opt
     return hour >= start_h or hour < end_h
 
 
-def seconds_until_morning(now_utc: Optional[datetime] = None) -> int:
-    s = get_settings()
-    try:
-        tz = pytz.timezone(s.timezone)
-    except Exception:
-        tz = pytz.timezone("Asia/Kolkata")
-    ref = now_utc or datetime.utcnow()
-    aware = ref if ref.tzinfo else pytz.utc.localize(ref)
-    local = aware.astimezone(tz)
-    target = local.replace(hour=s.night_mode_end_hour, minute=0, second=0, microsecond=0)
-    if target <= local:
-        target += timedelta(days=1)
-    return max(60, int((target - local).total_seconds()))
-
-
 def order_groups(
     groups: List[Dict[str, Any]],
     mode: str = "sequential",
@@ -95,9 +80,17 @@ def select_ad_for_step(
     return ads[idx], (idx + 1) % len(ads)
 
 
-def compute_cycle_interval_seconds(user_cfg: Dict[str, Any], is_premium: bool) -> int:
+def compute_cycle_interval_seconds(
+    user_cfg: Dict[str, Any],
+    is_premium: bool,
+    night_mode: bool = False,
+) -> int:
     s = get_settings()
     if not is_premium:
-        return s.free_interval_minutes * 60
-    minutes = int(user_cfg.get("interval_min") or s.default_interval_minutes)
-    return max(s.min_interval_minutes, minutes) * 60
+        base = s.free_interval_minutes * 60
+    else:
+        minutes = int(user_cfg.get("interval_min") or s.default_interval_minutes)
+        base = max(s.min_interval_minutes, minutes) * 60
+    if night_mode:
+        return int(round(base * s.night_mode_speed_multiplier))
+    return base

@@ -7,16 +7,14 @@ from typing import List
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from spinify.core.config import get_settings
 from spinify.core.security import mask_phone
 
 
 def home_kb() -> InlineKeyboardMarkup:
-    s = get_settings()
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="➕ Connect Account", callback_data="login:add"))
     b.row(InlineKeyboardButton(text="📱 Manage Accounts", callback_data="login:manage"))
-    b.row(InlineKeyboardButton(text="🚀 Open Main Bot", url=f"https://t.me/{s.main_bot_username}"))
+    b.row(InlineKeyboardButton(text="🏠 Main Menu", callback_data="nav:home"))
     return b.as_markup()
 
 

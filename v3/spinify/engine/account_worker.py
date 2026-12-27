@@ -23,7 +23,6 @@ from spinify.engine.scheduling import (
     compute_cycle_interval_seconds,
     is_night_mode,
     order_groups,
-    seconds_until_morning,
     select_ad_for_step,
 )
 from spinify.services.error_mapper import is_ad_level_failure, is_fatal_session_error, map_telegram_error
@@ -144,16 +143,18 @@ class AccountWorker:
             return
 
         global_cfg = await config_repo.get_global_settings()
-        if global_cfg.get("maintenance_mode") or is_night_mode(global_cfg):
+        if global_cfg.get("maintenance_mode"):
             return
+        night = is_night_mode(global_cfg)
 
         user_cfg = await config_repo.get_user_config(self.user_id)
         is_prem = await plans_repo.is_plan_active(self.user_id)
 
-        # Tune base gap & warm-up scaling dynamically
+        # Tune base gap, warm-up & slow night-mode pacing dynamically (keeps sending overnight, just slower)
         base_gap = int(user_cfg.get("group_gap_sec") or get_settings().group_gap_seconds)
         self.delay.base_gap = max(10, base_gap) if is_prem else max(25, base_gap)
-        self.delay.warmup_multiplier = 1.6 if user_cfg.get("warmup_mode") else 1.0
+        night_mult = get_settings().night_mode_speed_multiplier if night else 1.0
+        self.delay.warmup_multiplier = (1.6 if user_cfg.get("warmup_mode") else 1.0) * night_mult
 
         groups = await groups_repo.get_user_groups(self.user_id, phone=self.phone, enabled_only=True)
         if not groups:
@@ -325,11 +326,7 @@ class AccountWorker:
             try:
                 while not self._stop_event.is_set() and not self._restart_requested:
                     global_cfg = await config_repo.get_global_settings()
-                    if is_night_mode(global_cfg):
-                        wait = min(900, seconds_until_morning())
-                        if await self._sleep(wait):
-                            break
-                        continue
+                    night = is_night_mode(global_cfg)
 
                     if self.delay.is_in_cooldown():
                         wait = min(600, max(10.0, self.delay.remaining_cooldown()))
@@ -344,7 +341,7 @@ class AccountWorker:
 
                     user_cfg = await config_repo.get_user_config(self.user_id)
                     is_prem = await plans_repo.is_plan_active(self.user_id)
-                    interval_s = compute_cycle_interval_seconds(user_cfg, is_prem)
+                    interval_s = compute_cycle_interval_seconds(user_cfg, is_prem, night_mode=night)
                     if await self._sleep(interval_s):
                         break
             finally:

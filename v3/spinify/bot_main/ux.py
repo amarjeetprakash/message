@@ -93,13 +93,13 @@ def format_setup_checklist(cs: CampaignState) -> str:
     )
 
 
-def primary_cta_spec(cs: CampaignState, login_bot_username: str, origin: str = "home") -> dict:
+def primary_cta_spec(cs: CampaignState, origin: str = "home") -> dict:
     """
     Return contextual top button spec:
-      {"text": str, "callback_data": str} OR {"text": str, "url": str}
+      {"text": str, "callback_data": str}
     """
     if cs.stage == "connect":
-        return {"text": "🚀 Connect Your First Account", "url": f"https://t.me/{login_bot_username}"}
+        return {"text": "🚀 Connect Your First Account", "callback_data": "login:add"}
     if cs.stage == "groups":
         return {"text": "📥 Add Your First Group", "callback_data": "grp:add"}
     if cs.stage == "ads":

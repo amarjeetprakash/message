@@ -11,10 +11,8 @@ from aiogram.types import CallbackQuery, Message
 
 from spinify.bot_main import keyboards as kb
 from spinify.bot_main.ui import (
-    channel_join_kb,
     describe_plan,
     get_user_pfp_file_id,
-    is_channel_member,
     render_card,
 )
 from spinify.bot_main.ux import compute_campaign_state, format_setup_checklist, primary_cta_spec
@@ -64,7 +62,7 @@ async def _build_home_card(user_id: int, first_name: str) -> tuple[str, dict]:
     cs = ctx["cs"]
     pinfo = describe_plan(user_id, ctx["plan"])
     stats = ctx["stats_24h"]
-    cta = primary_cta_spec(cs, s.login_bot_username, origin="home")
+    cta = primary_cta_spec(cs, origin="home")
 
     header = (
         f"<b>{escape_html(s.brand_name)}</b>  ·  {cs.status_badge}\n"
@@ -134,7 +132,7 @@ async def _render_dashboard(call: CallbackQuery) -> None:
     sessions = ctx["sessions"]
     stats = ctx["stats_24h"]
     pinfo = describe_plan(uid, ctx["plan"])
-    cta = primary_cta_spec(cs, s.login_bot_username, origin="dash")
+    cta = primary_cta_spec(cs, origin="dash")
 
     mask = bool(cfg.get("mask_phone", True))
     sel = cfg.get("selected_phone") or (sessions[0]["phone"] if sessions else None)
@@ -182,25 +180,8 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
     if is_new:
         await notify_log_channel(fmt_new_user(user.id, user.username, referred_by=referrer_id))
 
-    if not await is_channel_member(message.bot, user.id):
-        s = get_settings()
-        await message.answer(
-            f"<b>Join Required</b>\n\n"
-            f"Please join <b>@{escape_html(s.channel_username)}</b> to unlock {escape_html(s.brand_name)}.",
-            reply_markup=channel_join_kb(),
-        )
-        return
-
+    # No channel-join blocker on /start (gate moved to Create/Publish Ad)
     await _send_home_with_pfp(message, user.id, user.first_name or "there")
-
-
-@router.callback_query(F.data == "nav:verify_join")
-async def cb_verify_join(call: CallbackQuery) -> None:
-    if not await is_channel_member(call.bot, call.from_user.id):
-        await call.answer("Please join the channel first!", show_alert=True)
-        return
-    await call.answer("Verified!")
-    await _send_home_with_pfp(call, call.from_user.id, call.from_user.first_name or "there")
 
 
 @router.callback_query(F.data == "nav:home")

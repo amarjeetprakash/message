@@ -10,7 +10,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from spinify.bot_main import keyboards as kb
 from spinify.bot_main.states import AdStates
-from spinify.bot_main.ui import render_card
+from spinify.bot_main.ui import channel_join_kb, is_channel_member, render_card
 from spinify.core.config import get_settings
 from spinify.core.security import escape_html, make_user_stage_dir, sanitize_filename
 from spinify.db.repositories import actions as actions_repo
@@ -94,7 +94,32 @@ async def cb_del_ad(call: CallbackQuery) -> None:
 
 @router.callback_query(F.data == "ad:create")
 async def cb_create(call: CallbackQuery, state: FSMContext) -> None:
+    if not await is_channel_member(call.bot, call.from_user.id):
+        s = get_settings()
+        await call.answer("Join our channel first to set ads.", show_alert=True)
+        await render_card(
+            call,
+            f"<b>📢 Join Required to Set Message</b>\n\n"
+            f"Please join <b>@{escape_html(s.channel_username)}</b> to create or publish ads.",
+            reply_markup=channel_join_kb(),
+        )
+        return
     await call.answer()
+    await state.set_state(AdStates.create_content)
+    await state.update_data(small_caps=False, replace=True, ad_text="", media_path=None)
+    await render_card(
+        call,
+        "<b>➕ Create Advertisement</b>\n\n"
+        "Send your ad text — or a photo/video/GIF/document with caption:",
+    )
+
+
+@router.callback_query(F.data == "nav:verify_join")
+async def cb_verify_join_for_ad(call: CallbackQuery, state: FSMContext) -> None:
+    if not await is_channel_member(call.bot, call.from_user.id):
+        await call.answer("Please join the channel first!", show_alert=True)
+        return
+    await call.answer("Verified! You can set your ad now.")
     await state.set_state(AdStates.create_content)
     await state.update_data(small_caps=False, replace=True, ad_text="", media_path=None)
     await render_card(
@@ -165,6 +190,16 @@ async def cb_toggle_opt(call: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data == "ad:publish")
 async def cb_publish(call: CallbackQuery, state: FSMContext) -> None:
+    if not await is_channel_member(call.bot, call.from_user.id):
+        s = get_settings()
+        await call.answer("Join our channel first to publish ads.", show_alert=True)
+        await render_card(
+            call,
+            f"<b>📢 Join Required to Set Message</b>\n\n"
+            f"Please join <b>@{escape_html(s.channel_username)}</b> before publishing.",
+            reply_markup=channel_join_kb(),
+        )
+        return
     phone = await _active_phone(call.from_user.id)
     if not phone:
         await call.answer("Connect an account first!", show_alert=True)

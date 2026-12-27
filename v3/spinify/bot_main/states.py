@@ -27,7 +27,6 @@ class SettingsStates(StatesGroup):
 
 class BillingStates(StatesGroup):
     redeem_code = State()
-    payment_utr = State()
 
 
 class SupportStates(StatesGroup):

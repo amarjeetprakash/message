@@ -8,7 +8,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from spinify.bot_main import keyboards as kb
-from spinify.bot_main.states import AccountStates
+from spinify.bot_main.states import AccountStates, GroupStates
 from spinify.bot_main.ui import render_card
 from spinify.core.config import get_settings
 from spinify.core.security import escape_html, make_user_stage_dir, mask_phone, sanitize_filename
@@ -78,7 +78,28 @@ async def cb_view(call: CallbackQuery) -> None:
         f"<b>Last Seen</b>  {escape_html(format_dt(s.get('last_active_at'), cfg.get('timezone', 'Asia/Kolkata')))}"
         f"</blockquote>"
     )
-    await render_card(call, text, reply_markup=kb.account_detail_kb(idx, bool(s.get("paused"))))
+    await render_card(call, text, reply_markup=kb.account_detail_kb(idx, bool(s.get("paused")), connected=bool(s.get("connected"))))
+
+
+@router.callback_query(F.data.startswith("acct:add_grp:"))
+async def cb_add_group_here(call: CallbackQuery, state: FSMContext) -> None:
+    uid = call.from_user.id
+    idx = int(call.data.split(":")[-1])
+    sessions = await sessions_repo.get_user_sessions(uid, connected_only=True)
+    if not (0 <= idx < len(sessions)) or not sessions[idx].get("connected"):
+        await call.answer("This account is not connected. Reconnect via Login Bot first.", show_alert=True)
+        return
+    phone = sessions[idx]["phone"]
+    cfg = await config_repo.get_user_config(uid)
+    await state.update_data(target_group_phone=phone)
+    await state.set_state(GroupStates.add_single)
+    await call.answer()
+    await render_card(
+        call,
+        f"<b>➕ Add Group to <code>{escape_html(mask_phone(phone, bool(cfg.get('mask_phone', True))))}</code></b>\n\n"
+        "Send a group link or username:\n"
+        "• <code>@groupusername</code>\n• <code>https://t.me/+invitehash</code>",
+    )
 
 
 @router.callback_query(F.data.startswith("acct:select:"))

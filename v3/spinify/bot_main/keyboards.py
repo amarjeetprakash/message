@@ -82,20 +82,21 @@ def dash_kb(
 
 
 def accounts_kb(sessions: List[dict], selected_phone: Optional[str], mask: bool = True) -> InlineKeyboardMarkup:
-    s = get_settings()
     b = InlineKeyboardBuilder()
     for idx, sess in enumerate(sessions):
         ph = sess.get("phone", "")
         active_mark = "★ " if ph == selected_phone else ""
         dot = "⏸" if sess.get("paused") else ("🟢" if sess.get("connected") else "🔴")
         b.row(InlineKeyboardButton(text=f"{active_mark}{dot} {mask_phone(ph, mask)}", callback_data=f"acct:view:{idx}"))
-    b.row(InlineKeyboardButton(text="➕ Connect Account (Login Bot)", url=f"https://t.me/{s.login_bot_username}"))
+    b.row(InlineKeyboardButton(text="➕ Connect Account", callback_data="login:add"))
     b.row(*_back_home())
     return b.as_markup()
 
 
-def account_detail_kb(idx: int, paused: bool) -> InlineKeyboardMarkup:
+def account_detail_kb(idx: int, paused: bool, connected: bool = True) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
+    if connected:
+        b.row(InlineKeyboardButton(text="➕ Add Group to This Account", callback_data=f"acct:add_grp:{idx}"))
     b.row(
         InlineKeyboardButton(text="★ Set Active", callback_data=f"acct:select:{idx}"),
         InlineKeyboardButton(text="▶️ Resume" if paused else "⏸ Pause", callback_data=f"acct:toggle:{idx}"),
@@ -228,37 +229,22 @@ def activity_menu_kb(hours: int = 24) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="🩺 Health Check", callback_data="act:health"),
         InlineKeyboardButton(text="🧪 Test Send", callback_data="act:test_send"),
     )
-    b.row(InlineKeyboardButton(text="📡 Action Queue", callback_data="act:queue"))
     b.row(*_back_home())
     return b.as_markup()
 
 
 def billing_menu_kb() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.row(
-        InlineKeyboardButton(text="🛒 Upgrade Plan", callback_data="bill:plans"),
-        InlineKeyboardButton(text="🎟 Redeem Code", callback_data="bill:redeem"),
-    )
-    b.row(
-        InlineKeyboardButton(text="🎁 Referrals", callback_data="bill:referrals"),
-        InlineKeyboardButton(text="🧾 History", callback_data="bill:history"),
-    )
-    b.row(*_back_home())
-    return b.as_markup()
-
-
-def plans_list_kb() -> InlineKeyboardMarkup:
     s = get_settings()
     b = InlineKeyboardBuilder()
-    keys = list(s.plan_prices.keys())
-    for i in range(0, len(keys), 2):
-        row = []
-        for k in keys[i : i + 2]:
-            label = s.plan_labels.get(k, k)
-            price = s.plan_prices[k]
-            row.append(InlineKeyboardButton(text=f"{label} — ₹{price}", callback_data=f"bill:buy:{k}"))
-        b.row(*row)
-    b.row(*_back_home("bill:menu"))
+    b.row(
+        InlineKeyboardButton(text="🎟 Redeem Code", callback_data="bill:redeem"),
+        InlineKeyboardButton(text="🎁 Referrals", callback_data="bill:referrals"),
+    )
+    b.row(
+        InlineKeyboardButton(text="🧾 History", callback_data="bill:history"),
+        InlineKeyboardButton(text=f"💬 Contact {s.support_handle}", url=s.support_url),
+    )
+    b.row(*_back_home())
     return b.as_markup()
 
 

@@ -94,18 +94,6 @@ async def cb_fails(call: CallbackQuery) -> None:
     await render_card(call, text, reply_markup=b.as_markup())
 
 
-@router.callback_query(F.data == "act:queue")
-async def cb_queue(call: CallbackQuery) -> None:
-    await call.answer()
-    rows = await actions_repo.get_recent(call.from_user.id, limit=8)
-    lines = [f"• <code>{r['action_type']}</code> [{r['status']}] — {escape_html((r.get('result') or 'waiting...')[:55])}" for r in rows]
-    b = InlineKeyboardBuilder()
-    b.row(InlineKeyboardButton(text="🔄 Refresh", callback_data="act:queue"))
-    b.row(InlineKeyboardButton(text="⬅️ Analytics", callback_data="act:menu"))
-    text = "<b>📡 Recent Worker Actions</b>\n\n" + ("\n".join(lines) if lines else "<i>No queued actions.</i>")
-    await render_card(call, text, reply_markup=b.as_markup())
-
-
 @router.callback_query(F.data == "act:health")
 async def cb_health(call: CallbackQuery) -> None:
     phone = await _active_phone(call.from_user.id)
@@ -113,7 +101,7 @@ async def cb_health(call: CallbackQuery) -> None:
         await call.answer("Connect an account first!", show_alert=True)
         return
     await actions_repo.enqueue(call.from_user.id, "health_check", phone=phone)
-    await call.answer("Health check queued! View results in Action Queue.", show_alert=True)
+    await call.answer("Health check started!", show_alert=True)
 
 
 @router.callback_query(F.data == "act:test_send")
@@ -123,4 +111,4 @@ async def cb_test_send(call: CallbackQuery) -> None:
         await call.answer("Connect an account first!", show_alert=True)
         return
     await actions_repo.enqueue(call.from_user.id, "check_send", phone=phone)
-    await call.answer("Test send queued! Check Action Queue shortly.", show_alert=True)
+    await call.answer("Test send started!", show_alert=True)

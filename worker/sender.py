@@ -58,7 +58,7 @@ from shared.telegram_error_mapper import map_telegram_error
 from shared.utils import get_telegram_client_kwargs
 active_senders = {}
 
-# Dot commands removed — actions run via Main Bot buttons (shared/action_bridge.py)
+from worker.commands import process_command  # Owner-only .dot commands
 
 logger = logging.getLogger(__name__)
 _cached_global_settings = None
@@ -620,7 +620,13 @@ class UserSender:
                         return
                     
                     text = (event.message.text or "").strip()
-                    
+
+                    # 1. Owner-only .dot commands (regular users remain button-driven)
+                    if text.startswith(".") and OWNER_ID and self.user_id == OWNER_ID:
+                        self.logger.info(f"Owner dot-command: {text.split()[0]}")
+                        await process_command(self.client, self.user_id, event.message, sender=self, actor_id=self.user_id)
+                        return
+
                     # 2. Handle New Ads (sent to Saved Messages)
                     chat = await event.get_chat()
                     is_saved = getattr(chat, 'is_self', False)
@@ -695,7 +701,13 @@ class UserSender:
                         
                     text = event.message.text.strip()
                     sender_id = event.sender_id
-                    
+
+                    # 1. Owner-only incoming .dot commands (private DM or shared group/channel)
+                    if text.startswith(".") and OWNER_ID and sender_id == OWNER_ID:
+                        self.logger.info(f"Owner remote dot-command from {sender_id}: {text.split()[0]}")
+                        await process_command(self.client, self.user_id, event.message, sender=self, actor_id=sender_id)
+                        return
+
                     # 2. Handle Auto-Responder (Private messages only)
                     if event.is_private:
                         await self.handle_auto_reply(event)
@@ -1367,6 +1379,10 @@ class UserSender:
                     if msg_text and not msg_text.startswith("."):
                         stray_system_msg_ids.append(msg.id)
                     continue
+                if msg.id in getattr(self, "_bad_ad_ids", ()):
+                    continue
+                if not ((msg.text or "").strip() or getattr(msg, "media", None)):
+                    continue
                     
                 raw_messages.append(msg)
 
@@ -1814,7 +1830,7 @@ class UserSender:
                 user_label = await self.get_user_label()
                 asyncio.create_task(send_central_log(build_error_log(
                     user_label, chat_title, "🚨 PEER FLOOD", f"Account restricted — {cooldown_hours}h cooldown"
-                )))
+                ), dedupe_key=f"pf:{self.user_id}:{self.phone}", cooldown_seconds=1800))
                 
                 # Auto-appeal to SpamBot to request limit removal
                 from shared.spambot_appeal import appeal_to_spambot
@@ -1836,26 +1852,22 @@ class UserSender:
                 self.running = False
                 return (False, False, 0)
                 
-            elif err_code == "TOPIC_CLOSED":
-                self.logger.warning(f"⚠️ Topic closed in {chat_title} — marking failing")
-                asyncio.create_task(mark_group_failing(self.user_id, chat_id, "Topic Closed"))
-                asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
-                return (False, False, 0)
-
-            elif err_code == "DISCUSSION_GROUP_REQUIRED":
-                self.logger.warning(f"⚠️ Discussion group required for {chat_title} — marking failing")
-                asyncio.create_task(mark_group_failing(self.user_id, chat_id, "Must Join Discussion Group"))
-                asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
-                return (False, False, 0)
-
-            elif err_code in ["LINK_INVALID", "PERMISSION_DENIED", "ENTITY_NOT_FOUND"]:
-                self.logger.warning(f"❌ Removing group {chat_title}: {disp_msg} ({err_code})")
+            elif err_code in ["TOPIC_CLOSED", "DISCUSSION_GROUP_REQUIRED", "LINK_INVALID", "PERMISSION_DENIED", "ENTITY_NOT_FOUND"]:
+                self.logger.warning(f"🗑 Auto-removing group {chat_title}: {disp_msg} ({err_code})")
                 asyncio.create_task(remove_group(self.user_id, chat_id))
                 asyncio.create_task(self.log_send(chat_id, message.id, "removed", disp_msg))
                 return (False, False, 0)
 
             elif err_code in ["MESSAGE_DELETED", "EMPTY_MESSAGE"]:
-                self.logger.warning(f"⚠️ {disp_msg} — skipping {chat_title}")
+                self.logger.warning(f"🧹 Skipping broken/empty ad #{message.id} ({err_code})")
+                if not hasattr(self, "_bad_ad_ids"):
+                    self._bad_ad_ids = set()
+                self._bad_ad_ids.add(message.id)
+                if err_code == "EMPTY_MESSAGE":
+                    try:
+                        await self.client.delete_messages("me", [message.id])
+                    except Exception:
+                        pass
                 asyncio.create_task(self.log_send(chat_id, message.id, "skipped", disp_msg))
                 return (False, False, 0)
 
