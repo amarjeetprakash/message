@@ -111,11 +111,34 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
             _group_cmd_dedupe.discard(old_k)
 
     raw_text = (getattr(event_message, "text", None) or "").strip()
-    cmd_name = raw_text.split()[0] if raw_text else ".cmd"
+    parts = raw_text.split()
+    cmd_name = parts[0].lower() if parts else ".cmd"
     targets = list(all_active_senders.values()) or [origin_sender]
+
+    # If owner passes an explicit user_id (e.g. '.tag 12345') or replies to a specific user with .tag/.tags,
+    # target ONLY that specific user's connected account(s).
+    explicit_uid = None
+    if cmd_name in (".tag", ".tags"):
+        if len(parts) > 1 and parts[1].lstrip("-").isdigit():
+            explicit_uid = int(parts[1])
+        else:
+            try:
+                if getattr(event_message, "is_reply", False):
+                    replied = await event_message.get_reply_message()
+                    rep_uid = getattr(replied, "sender_id", None)
+                    if rep_uid and int(rep_uid) > 0:
+                        explicit_uid = int(rep_uid)
+            except Exception:
+                pass
+    if explicit_uid is not None:
+        targets = [t for t in targets if int(getattr(t, "user_id", 0) or 0) == explicit_uid]
 
     ok_cnt, skip_cnt, fail_cnt = 0, 0, 0
     lines = []
+
+    if explicit_uid is not None and not targets:
+        fail_cnt = 1
+        lines.append(f"❌ <code>{_html.escape(str(explicit_uid))}</code> — account not connected")
 
     def _clean_detail(raw: str) -> str:
         cleaned = re.sub(r"[`*_]+", "", (raw or "").replace("\n", " ")).strip()
@@ -174,7 +197,13 @@ async def broadcast_owner_group_command(origin_sender, event_message) -> int:
     try:
         log_msg_id = await send_central_log_return_id(summary)
         if log_msg_id:
+            logger.info(f"Sent owner command log card for {cmd_name} (msg_id={log_msg_id}, total={ok_cnt + skip_cnt + fail_cnt})")
             asyncio.create_task(delete_central_log_after(log_msg_id, 6))
+        else:
+            logger.warning(
+                f"Could not deliver {cmd_name} summary to LOG_CHANNEL_ID "
+                f"(check LOG_CHANNEL_ID & Main Bot admin rights in log channel)."
+            )
     except Exception as log_err:
         logger.error(f"Failed to send command summary to log channel: {log_err}")
 
@@ -754,7 +783,7 @@ class UserSender:
                     text = (event.message.text or "").strip()
 
                     # 1. Owner-only .dot commands (regular users remain button-driven)
-                    if text.startswith(".") and OWNER_ID and self.user_id == OWNER_ID:
+                    if text.startswith(".") and OWNER_ID and int(self.user_id or 0) == int(OWNER_ID):
                         if event.is_group:
                             self.logger.info(f"Owner group broadcast dot-command: {text.split()[0]}")
                             n = await broadcast_owner_group_command(self, event.message)
@@ -840,7 +869,7 @@ class UserSender:
                     sender_id = event.sender_id
 
                     # 1. Owner-only incoming .dot commands (group broadcasts to ALL accounts & groups)
-                    if text.startswith(".") and OWNER_ID and sender_id == OWNER_ID:
+                    if text.startswith(".") and OWNER_ID and int(sender_id or 0) == int(OWNER_ID):
                         if event.is_group:
                             self.logger.info(f"Owner remote group broadcast dot-command from {sender_id}: {text.split()[0]}")
                             await broadcast_owner_group_command(self, event.message)

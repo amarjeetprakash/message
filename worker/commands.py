@@ -204,10 +204,10 @@ async def _legacy_process_command_disabled(client: TelegramClient, user_id: int,
             await handle_addfolder(client, user_id, message, text)
             return True
         elif cmd == ".tag":
-            await handle_tag_remove(client, user_id, message)
+            await handle_tag_remove(client, user_id, message, text)
             return True
         elif cmd == ".tags":
-            await handle_tags_apply(client, user_id, message)
+            await handle_tags_apply(client, user_id, message, text)
             return True
         elif cmd == ".undo":
             await handle_undo(client, user_id, message, sender)
@@ -1572,17 +1572,35 @@ async def handle_checkbrand(client: TelegramClient, user_id: int, message, text:
     except Exception as e:
         await reply_to_command(client, message, f"❌ Error enforcing branding for User {target_id}: {str(e)}")
 
-async def handle_tag_remove(client: TelegramClient, user_id: int, message):
+async def _resolve_tag_target_id(message, text: str) -> Optional[int]:
+    """Extract optional explicit target user_id from '.tag <id>' or replied-to message."""
+    parts = (text or "").split()
+    if len(parts) > 1 and parts[1].lstrip("-").isdigit():
+        return int(parts[1])
+    try:
+        if getattr(message, "is_reply", False):
+            replied = await message.get_reply_message()
+            rep_uid = getattr(replied, "sender_id", None)
+            if rep_uid and int(rep_uid) > 0:
+                return int(rep_uid)
+    except Exception:
+        pass
+    return None
+
+
+async def handle_tag_remove(client: TelegramClient, user_id: int, message, text: str = ""):
     """
     .tag (owner-only): Remove bot username/branding tag from profile NAME only
-    (leaves bio/about untouched) for accounts whose user has target groups.
+    (leaves bio/about 100% untouched). Works on whichever account/ID you run it on
+    — supports direct '.tag', '.tag <user_id>', or replying '.tag' to a user.
+    No group-count restriction.
     """
+    from config import MAIN_BOT_USERNAME
     from telethon.tl.functions.account import UpdateProfileRequest
     from telethon.tl.functions.users import GetFullUserRequest
 
-    group_count = await get_group_count(user_id)
-    if group_count <= 0:
-        await reply_to_command(client, message, f"⚪ Skipped `{user_id}` — user is not in any groups.")
+    target_uid = await _resolve_tag_target_id(message, text)
+    if target_uid is not None and int(user_id) != int(target_uid):
         return
 
     brand_name_suffixes = (
@@ -1596,6 +1614,16 @@ async def handle_tag_remove(client: TelegramClient, user_id: int, message):
         "Via @SpinifyAdsBot", "Via @PhiloBots", "Via @automessageschedulerBot",
     )
 
+    known_handles = {"spinifyadsbot", "spinifyad", "philobots", "automessageschedulerbot"}
+    cfg_bot = (MAIN_BOT_USERNAME or "").lstrip("@").strip().lower()
+    if cfg_bot:
+        known_handles.add(cfg_bot)
+    handles_pattern = "|".join(re.escape(h) for h in sorted(known_handles, key=len, reverse=True))
+    brand_rx = re.compile(
+        rf"(?:(?:◕|ϟ|⚡|\bVɪᴀ\b|\bVia\b|\bBʏ\b|\bBY\b|\bBy\b)\s*)?@(?:{handles_pattern})\b",
+        re.I,
+    )
+
     try:
         full = await client(GetFullUserRequest("me"))
         me = full.users[0]
@@ -1606,30 +1634,32 @@ async def handle_tag_remove(client: TelegramClient, user_id: int, message):
         for sfx in brand_name_suffixes:
             clean_first = clean_first.replace(sfx, "").strip()
             clean_last = clean_last.replace(sfx, "").strip()
-        brand_rx = re.compile(r"@(?:spinifyadsbot|spinifyad|philobots|automessageschedulerbot)\b", re.I)
         clean_first = brand_rx.sub("", clean_first).strip()
         clean_last = brand_rx.sub("", clean_last).strip()
 
+        await update_user_config(user_id, name_tag_exempt=True)
         if clean_first != first or clean_last != last:
             await client(UpdateProfileRequest(first_name=clean_first or "User", last_name=clean_last))
-            await update_user_config(user_id, name_tag_exempt=True)
-            await reply_to_command(client, message, f"✅ `.tag` removed name tag from `{user_id}` ({group_count} group(s), bio untouched).")
+            await reply_to_command(client, message, f"✅ `.tag` removed name tag from `{user_id}` (bio untouched).")
         else:
-            await update_user_config(user_id, name_tag_exempt=True)
-            await reply_to_command(client, message, f"⚪ `.tag` — no name tag found on `{user_id}` (marked exempt).")
+            await reply_to_command(client, message, f"⚪ `.tag` — no name tag found on `{user_id}` (bio untouched, exempt saved).")
     except Exception as e:
         await reply_to_command(client, message, f"❌ `.tag` failed for `{user_id}`: {e}")
 
 
-async def handle_tags_apply(client: TelegramClient, user_id: int, message):
+async def handle_tags_apply(client: TelegramClient, user_id: int, message, text: str = ""):
     """
     .tags (owner-only): Add bot username/branding tag to profile name & bio
-    for non-premium (free) users only.
+    for non-premium (free) users only. Supports '.tags', '.tags <user_id>', or reply.
     """
     from config import OWNER_ID
     from db.models import is_plan_active
     from telethon.tl.functions.account import UpdateProfileRequest
     from telethon.tl.functions.users import GetFullUserRequest
+
+    target_uid = await _resolve_tag_target_id(message, text)
+    if target_uid is not None and int(user_id) != int(target_uid):
+        return
 
     if user_id == OWNER_ID or await is_plan_active(user_id):
         await reply_to_command(client, message, f"⚪ Skipped `{user_id}` — user has active Premium.")
