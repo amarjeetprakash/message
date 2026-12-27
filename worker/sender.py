@@ -927,10 +927,15 @@ class UserSender:
             # Only done once per session lifetime — not every cycle.
             try:
                 self.logger.info("📂 Priming dialog cache...")
-                async for _ in self.client.iter_dialogs(limit=300):
-                    pass
+                async for dialog in self.client.iter_dialogs(limit=1000):
+                    try:
+                        d_peer_id = utils.get_peer_id(dialog.entity)
+                        self._entity_cache[d_peer_id] = dialog.entity
+                    except Exception:
+                        pass
+                    self._entity_cache[dialog.id] = dialog.entity
                 self._dialogs_primed = True
-                self.logger.info("✅ Dialog cache primed")
+                self.logger.info(f"✅ Dialog cache primed ({len(self._entity_cache)} entries)")
             except Exception as e:
                 self.logger.warning(f"Dialog priming failed (non-fatal): {e}")
 
@@ -1225,8 +1230,13 @@ class UserSender:
                 # Re-prime dialogs only if initial priming failed
                 if not self._dialogs_primed:
                     try:
-                        async for _ in self.client.iter_dialogs(limit=300):
-                            pass
+                        async for dialog in self.client.iter_dialogs(limit=1000):
+                            try:
+                                d_peer_id = utils.get_peer_id(dialog.entity)
+                                self._entity_cache[d_peer_id] = dialog.entity
+                            except Exception:
+                                pass
+                            self._entity_cache[dialog.id] = dialog.entity
                         self._dialogs_primed = True
                     except Exception:
                         pass
@@ -1271,6 +1281,7 @@ class UserSender:
                 success_count = 0
                 failed_count = 0
                 skipped_count = 0
+                skip_reasons = {}
                 health_success = 0
                 health_failed = 0
                 
@@ -1339,17 +1350,24 @@ class UserSender:
                         self.adaptive_group_gap.base_gap = int(round(group_gap * night_mult))
                         self.adaptive_msg_gap.base_gap = int(round(msg_gap * night_mult))
                     
+                    # Fast-skip ads already proven deleted/broken earlier in this cycle
+                    if msg.id in getattr(self, "_bad_ad_ids", ()):
+                        skipped_count += 1
+                        skip_reasons["bad_ad"] = skip_reasons.get("bad_ad", 0) + 1
+                        continue
+
                     chat_id = group.get("chat_id")
                     chat_title = group.get('chat_title', 'Unknown')
                     
-                    # V6: Lightweight real-time pause/remove check (projection only)
-                    _curr_group = await _cycle_db.groups.find_one(
-                        {"user_id": self.user_id, "chat_id": chat_id},
-                        {"enabled": 1},
-                    )
+                    # V6: Lightweight real-time pause/remove check (scoped to this account_phone)
+                    group_q = {"user_id": self.user_id, "chat_id": chat_id}
+                    if group.get("account_phone"):
+                        group_q["account_phone"] = group["account_phone"]
+                    _curr_group = await _cycle_db.groups.find_one(group_q, {"enabled": 1})
                     if not _curr_group or not _curr_group.get("enabled", True):
                         self.logger.info(f"⏭️ Group {chat_title} paused/removed during cycle. Skipping.")
                         skipped_count += 1
+                        skip_reasons["paused_or_removed"] = skip_reasons.get("paused_or_removed", 0) + 1
                         await update_progress_msg(i + 1)
                         continue
 
@@ -1431,6 +1449,7 @@ class UserSender:
                         if outcome in ("group_removed", "skipped"):
                             # Cleaning dead/muted groups or skipping slowmode/bad ads is NOT an account failure
                             skipped_count += 1
+                            skip_reasons[outcome] = skip_reasons.get(outcome, 0) + 1
                         else:
                             failed_groups.append(chat_title)
                             failed_count += 1
@@ -1513,9 +1532,10 @@ class UserSender:
                     )
                     asyncio.create_task(send_central_log(report))
                 
+                reason_str = f" {skip_reasons}" if skip_reasons else ""
                 self.logger.info(
                     f"✅ Cycle done in {cycle_duration:.0f}s | "
-                    f"✓{len(success_groups)} ✗{len(failed_groups)} | "
+                    f"✓{len(success_groups)} ✗{len(failed_groups)} skip={skipped_count}{reason_str} | "
                     f"Next in {actual_interval}m"
                 )
                 
@@ -1640,9 +1660,14 @@ class UserSender:
         Saves failures to self._failed_entities to avoid redundant iter_dialogs calls.
         Returns the entity if found/valid, or None (logging and marking group failure in DB).
         """
-        # 1. Check positive cache
+        # 1. Check positive cache (raw ID & -100 supergroup prefix)
         if chat_id in self._entity_cache:
             return self._entity_cache[chat_id]
+        if isinstance(chat_id, int) and chat_id > 0:
+            prefixed = int(f"-100{chat_id}")
+            if prefixed in self._entity_cache:
+                self._entity_cache[chat_id] = self._entity_cache[prefixed]
+                return self._entity_cache[prefixed]
             
         # 2. Check negative cache (cooldown: 1 hour)
         now = datetime.utcnow()
@@ -1694,19 +1719,25 @@ class UserSender:
             asyncio.create_task(self.log_send(chat_id, message_id, "removed", f"Pre-check: {err_name}"))
             return None
         except ValueError:
-            # Private group not in cache — scan dialogs to find it
+            # Private group not in cache — scan dialogs (limit=1000) and cache ALL dialogs in one pass
             self.logger.info(f"Entity not cached for {chat_id}, scanning dialogs...")
             try:
                 entity = None
-                async for dialog in self.client.iter_dialogs(limit=300):
-                    d_peer_id = utils.get_peer_id(dialog.entity) if hasattr(utils, 'get_peer_id') else dialog.id
-                    if (dialog.id == chat_id or 
+                async for dialog in self.client.iter_dialogs(limit=1000):
+                    try:
+                        d_peer_id = utils.get_peer_id(dialog.entity) if hasattr(utils, 'get_peer_id') else dialog.id
+                        self._entity_cache[d_peer_id] = dialog.entity
+                    except Exception:
+                        d_peer_id = dialog.id
+                    self._entity_cache[dialog.id] = dialog.entity
+                    if (entity is None and (
+                        dialog.id == chat_id or 
                         d_peer_id == chat_id or 
                         str(dialog.id) == str(chat_id) or 
                         (isinstance(chat_id, int) and str(dialog.id) == f"-100{chat_id}") or
-                        str(dialog.id).endswith(str(abs(chat_id)))):
+                        str(dialog.id).endswith(str(abs(chat_id)))
+                    )):
                         entity = dialog.entity
-                        break
                 if entity:
                     self._entity_cache[chat_id] = entity
                     return entity
