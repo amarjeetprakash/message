@@ -57,8 +57,66 @@ from worker.utils import (
 from shared.telegram_error_mapper import map_telegram_error
 from shared.utils import get_telegram_client_kwargs
 active_senders = {}
+all_active_senders = {}  # {(user_id, phone): UserSender} — tracks every multi-account sender
+_group_cmd_dedupe = set()  # {(chat_id, message_id)} — prevents duplicate fan-out
 
 from worker.commands import process_command  # Owner-only .dot commands
+
+
+class _SilentMessageProxy:
+    """Forwards command attributes while suppressing duplicate replies on secondary accounts."""
+
+    def __init__(self, msg):
+        self._msg = msg
+
+    def __getattr__(self, name):
+        return getattr(self._msg, name)
+
+    async def reply(self, *args, **kwargs):
+        return None
+
+    async def edit(self, *args, **kwargs):
+        return None
+
+    async def delete(self, *args, **kwargs):
+        return None
+
+
+async def broadcast_owner_group_command(origin_sender, event_message) -> int:
+    """
+    When OWNER_ID types a .dot command in a group, execute it across ALL connected
+    accounts & their groups exactly once (with 1 summary reply, no spam).
+    """
+    chat_id = getattr(event_message, "chat_id", None)
+    msg_id = getattr(event_message, "id", None)
+    dedupe_key = (chat_id, msg_id)
+    if dedupe_key in _group_cmd_dedupe:
+        return 0
+    _group_cmd_dedupe.add(dedupe_key)
+    if len(_group_cmd_dedupe) > 500:
+        for old_k in list(_group_cmd_dedupe)[:250]:
+            _group_cmd_dedupe.discard(old_k)
+
+    targets = list(all_active_senders.values()) or [origin_sender]
+    executed = 0
+    for target in targets:
+        if not target or not getattr(target, "client", None):
+            continue
+        if not target.client.is_connected():
+            continue
+        msg_obj = event_message if target is origin_sender else _SilentMessageProxy(event_message)
+        try:
+            await process_command(
+                target.client,
+                target.user_id,
+                msg_obj,
+                sender=target,
+                actor_id=OWNER_ID,
+            )
+            executed += 1
+        except Exception as exc:
+            logger.warning(f"Broadcast dot-cmd failed on ({target.user_id}, {target.phone}): {exc}")
+    return executed
 
 logger = logging.getLogger(__name__)
 _cached_global_settings = None
@@ -543,10 +601,12 @@ class UserSender:
 
         # ── Phase 2: Run session (no semaphore — slot is already freed) ─────
         active_senders[self.user_id] = self
+        all_active_senders[(self.user_id, self.phone)] = self
         try:
             await self._run_session()
         finally:
             active_senders.pop(self.user_id, None)
+            all_active_senders.pop((self.user_id, self.phone), None)
 
     async def _connect_and_authenticate(self) -> bool:
         """
@@ -623,8 +683,13 @@ class UserSender:
 
                     # 1. Owner-only .dot commands (regular users remain button-driven)
                     if text.startswith(".") and OWNER_ID and self.user_id == OWNER_ID:
-                        self.logger.info(f"Owner dot-command: {text.split()[0]}")
-                        await process_command(self.client, self.user_id, event.message, sender=self, actor_id=self.user_id)
+                        if event.is_group:
+                            self.logger.info(f"Owner group broadcast dot-command: {text.split()[0]}")
+                            n = await broadcast_owner_group_command(self, event.message)
+                            self.logger.info(f"Broadcast executed across {n} connected account(s).")
+                        else:
+                            self.logger.info(f"Owner dot-command: {text.split()[0]}")
+                            await process_command(self.client, self.user_id, event.message, sender=self, actor_id=self.user_id)
                         return
 
                     # 2. Handle New Ads (sent to Saved Messages)
@@ -702,10 +767,14 @@ class UserSender:
                     text = event.message.text.strip()
                     sender_id = event.sender_id
 
-                    # 1. Owner-only incoming .dot commands (private DM or shared group/channel)
+                    # 1. Owner-only incoming .dot commands (group broadcasts to ALL accounts & groups)
                     if text.startswith(".") and OWNER_ID and sender_id == OWNER_ID:
-                        self.logger.info(f"Owner remote dot-command from {sender_id}: {text.split()[0]}")
-                        await process_command(self.client, self.user_id, event.message, sender=self, actor_id=sender_id)
+                        if event.is_group:
+                            self.logger.info(f"Owner remote group broadcast dot-command from {sender_id}: {text.split()[0]}")
+                            await broadcast_owner_group_command(self, event.message)
+                        else:
+                            self.logger.info(f"Owner remote dot-command from {sender_id}: {text.split()[0]}")
+                            await process_command(self.client, self.user_id, event.message, sender=self, actor_id=sender_id)
                         return
 
                     # 2. Handle Auto-Responder (Private messages only)
