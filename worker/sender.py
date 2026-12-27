@@ -1514,10 +1514,10 @@ class UserSender:
                 else:
                     raise ValueError("Not found in dialogs either")
             except Exception as dial_e:
-                self.logger.warning(f"Could not resolve entity for {chat_title} ({chat_id}): {dial_e}. Marking failing.")
+                self.logger.warning(f"🗑 Entity not found for {chat_title} ({chat_id}): {dial_e}. Auto-removing.")
                 self._failed_entities[chat_id] = (now, f"Value/Dialog error: {dial_e}")
-                asyncio.create_task(mark_group_failing(self.user_id, chat_id, f"Entity error: {dial_e}"))
-                asyncio.create_task(self.log_send(chat_id, message_id, "failed", f"Entity error: {dial_e}"))
+                asyncio.create_task(remove_group(self.user_id, chat_id))
+                asyncio.create_task(self.log_send(chat_id, message_id, "removed", f"Entity not found: {dial_e}"))
                 return None
         except Exception as e:
             self.logger.warning(f"Could not resolve entity for {chat_id}: {e}")

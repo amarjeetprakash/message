@@ -4,11 +4,11 @@ Modular Telegram ad-scheduling SaaS built on **aiogram 3 + Telethon + MongoDB** 
 
 ## Highlights
 
-- **Smart Button-Driven UX:** Adaptive 0/3→3/3 setup checklist, contextual primary CTA, 1-tap Start/Pause, and multi-account switcher — only `/start` for regular users.
-- **Owner Controls:** Admin panel + owner-only slash commands scoped to `OWNER_ID` (including live global group-limit upgrades via `/setgrouplimit`).
-- **Hardened Sending Engine:** Adaptive jitter/warm-up anti-ban, `FloodWait` decay, `PeerFlood` cooldown, per-account proxy support, and **3-strike auto-removal** for dead groups (`TOPIC_CLOSED`, `ENTITY_NOT_FOUND`, `DISCUSSION_GROUP_REQUIRED`).
-- **Clean Observability & Security:** Formatted HTML log-channel cards with fix hints & dedupe throttling, strict TLS MongoDB, secret-redacted logs, and auto-deleted 2FA messages.
-- **SaaS Features:** Referral rewards, clean text-invoice billing (no QR, optional Razorpay links), promo codes, support tickets, analytics, and CSV export.
+- **Single Unified Bot:** Account OTP/2FA login runs inside the same Main Bot — no separate Login Bot jump required.
+- **Clean 2-Column UX:** Adaptive `0/3 → 3/3` setup checklist, 1-tap `Start / Pause`, per-account `Add Group to This Account`, `Browse Groups` filter pills (`All | Active | Paused | Fail`), `Settings → Advanced`, and `Guide & FAQ`.
+- **Owner Controls:** Regular users stay 100% button-driven (only `/start`, with channel join checked only on Create/Publish Ad). `OWNER_ID` gets Admin Panel + chat-scoped slash commands including live `/setgrouplimit`.
+- **Anti-Ban 2.0:** Adaptive jitter/warm-up pacing, **2.5× slow Night Mode** (no overnight full stop), daily send cap per account, `FloodWait` auto-pause after repeated limits, `PeerFlood` cooldown, per-account proxies, and **3-strike auto-removal** for dead groups (`TOPIC_CLOSED`, `ENTITY_NOT_FOUND`, `DISCUSSION_GROUP_REQUIRED`).
+- **Security & Observability:** Optional Fernet `session_string` encryption at rest (legacy plaintext V2 sessions stay readable), strict-TLS MongoDB, secret-redacted logs, auto-deleted 2FA messages, instant 1-line action completion DMs, worker-down watchdog alerts, and throttled HTML log-channel cards with fix hints.
 
 ## Project Structure
 
@@ -20,16 +20,16 @@ Modular Telegram ad-scheduling SaaS built on **aiogram 3 + Telethon + MongoDB** 
 │   ├── CONFIGURATION.md
 │   └── DEPLOYMENT.md
 ├── spinify/
-│   ├── core/                  # Config, logging, security, cache, DB & indexes
-│   ├── db/repositories/       # MongoDB data access layer
+│   ├── core/                  # Config, crypto, watchdog, logging, security, cache, DB
+│   ├── db/repositories/       # MongoDB data access layer (100% V2 compatible)
 │   ├── services/              # Errors, log cards, proxy, referrals, payments
 │   ├── engine/                # Telethon WorkerManager & anti-ban loop
-│   ├── bot_main/              # Control panel & admin routers
-│   └── bot_login/             # OTP keypad & 2FA login bot
-├── tests/                     # Unit & end-to-end tests
-├── run_all.py                 # Single-process launcher
+│   ├── bot_main/              # Unified control panel, stats & admin routers
+│   └── bot_login/             # Embedded OTP keypad & 2FA login router
+├── tests/                     # 39 unit & end-to-end tests
+├── run_all.py                 # Unified Main Bot + Worker + Watchdog
 ├── run_main_bot.py
-├── run_login_bot.py
+├── run_login_bot.py           # Optional standalone login bot
 ├── run_worker.py
 ├── Dockerfile
 └── docker-compose.yml
@@ -43,7 +43,7 @@ pip install -r requirements.txt
 python run_all.py
 ```
 
-Run checks:
+Run tests:
 
 ```bash
 python -m pytest -q
